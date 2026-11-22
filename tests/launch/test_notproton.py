@@ -115,7 +115,7 @@ class NotProton(unittest.TestCase):
                           env['DXMT_RATE_MAP_READ']),('monado-angular','external','1','1'))
         self.assertEqual(env['MWXR_GAZE_FOVEATION'],'0.3,12,27')
         strength=found['NOTPROTON_ENV_MWXR_GAZE_FOVEATION_PROFILE']
-        self.assertEqual([c.split('=')[0].strip() for c in values(strength,'choice')],['0.25,10,22'])
+        self.assertEqual([c.split('=')[0].strip() for c in values(strength,'choice')],['0.25,10,22','0.25,7,18'])
         for sub in ('NOTPROTON_ENV_MWXR_GAZE_FOVEATION_FIXED','NOTPROTON_ENV_MWXR_GAZE_FOVEATION_PROFILE',
                     'NOTPROTON_ENV_MWXR_ANGULAR_PROFILE'):
             self.assertEqual(values(found[sub],'depends'),[notproton.PLUGIN+'_FOVEATION'])
