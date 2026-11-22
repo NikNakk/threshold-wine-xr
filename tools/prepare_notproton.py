@@ -24,10 +24,16 @@ DEFAULT_BUILD='26.3.0.39832'   # CrossOver 26.3, Wine 11.0: the SDK the bridge i
 DEFAULT_TOOLS=('notproton-26.3',)
 BRIDGE_VARIANT='threshold-xr-bridge'
 DXMT_VARIANT='threshold-xr-dxmt'
+VULKAN_VARIANT='threshold-xr-vulkan'
 PLUGIN='NOTPROTON_THRESHOLD_XR'
 MANIFEST_NAME='wineopenxr64.json'
 LOG_NAME='wineopenxr.log'
 DXMT_DLLS=('d3d10core.dll','d3d11.dll','dxgi.dll','winemetal.dll')
+# Wine with winevulkan exposing VK_EXT_metal_objects: struct vulkan_device grew, so these are
+# rebuilt together from the runner's own source, and win32u takes MWXR_LIBVULKAN.
+VULKAN_WINE_FILES=('x86_64-unix/win32u.so','x86_64-unix/winemac.so','x86_64-unix/opengl32.so',
+                   'x86_64-unix/winevulkan.so','x86_64-windows/winevulkan.dll','i386-windows/winevulkan.dll')
+KK_ICD='kosmickrisp_x86_64.json'
 BUILD_ID=re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 TOOL_NAME=re.compile(r'[A-Za-z0-9._-]+\*?\Z')
 MACHO_MAGIC={b'\xcf\xfa\xed\xfe',b'\xca\xfe\xba\xbe'}
@@ -52,7 +58,7 @@ def render(records):
     if any(len(line.encode())>=2048 for line in lines):raise ValueError('Descriptor line too long for NotProton')
     return text
 
-def variant_records(root,build,dxmt_removes=()):
+def variant_records(root,build,dxmt_removes=(),vulkan=False):
     return [
         (BRIDGE_VARIANT,[('label','Threshold XR bridge'),('variant','OpenXR bridge'),
             ('src',root/'variants/bridge'),('dst','lib/wine'),('build',build)]),
@@ -61,6 +67,22 @@ def variant_records(root,build,dxmt_removes=()):
         (DXMT_VARIANT,[('label','Threshold XR DXMT'),('variant','DXMT'),
             ('src',root/'variants/dxmt'),('dst','lib/dxmt'),('build',build),
             *[('remove',path) for path in dxmt_removes]]),
+        *([(VULKAN_VARIANT,[('label','Threshold XR Vulkan'),('variant','Vulkan for OpenXR'),
+            ('src',root/'variants/vulkan'),('dst','lib/wine'),('build',build)])] if vulkan else []),
+    ]
+
+def vulkan_records(root,scope,variants_field=False):
+    # Vulkan games reach Monado's images through KosmicKrisp, which exports Metal objects;
+    # CrossOver's MoltenVK cannot, and its win32u only honours CX_LIBVULKAN under wined3d.
+    kk=root/'kosmickrisp'
+    needs=[('variants',VULKAN_VARIANT)] if variants_field else []
+    picks='' if variants_field else ' Also pick the Threshold XR Vulkan variant.'
+    return [
+        (PLUGIN+'_VULKAN',[('label','Vulkan through KosmicKrisp'),
+            ('description','For a Vulkan game: renders with KosmicKrisp, whose images the OpenXR bridge hands to the runtime without a copy.'+picks),
+            ('depends',PLUGIN),*needs,('requires',kk/'lib/libvulkan.1.dylib'),
+            ('env','MWXR_LIBVULKAN='+str(kk/'lib/libvulkan.1.dylib')),
+            ('env','VK_DRIVER_FILES='+str(kk/'icd'/KK_ICD)),*scope]),
     ]
 
 def foveation_records(scope):
@@ -92,7 +114,7 @@ def foveation_records(scope):
             ('choice','gaussian-floor = Gaussian with floor'),('choice','gaussian-core = Core plus Gaussian'),*scope]),
     ]
 
-def plugin_records(root,runtime_json,tools,variants_field=False,foveation=False):
+def plugin_records(root,runtime_json,tools,variants_field=False,foveation=False,vulkan=False):
     scope=[('tools',tool) for tool in tools]
     # Released NotProton refuses a record with a field it does not know, so the plugin
     # names its variants only when asked; otherwise its description asks for them.
@@ -120,6 +142,7 @@ def plugin_records(root,runtime_json,tools,variants_field=False,foveation=False)
             ('type','slider'),('depends',PLUGIN),('default','runtime'),('choice','runtime = Runtime'),
             *[('choice',f'{n} = {n}%') for n in (50,75,100,125,150)],*scope]),
         *(foveation_records(scope) if foveation else []),
+        *(vulkan_records(root,scope,variants_field) if vulkan else []),
     ]
 
 def copy(source,target):
@@ -190,13 +213,38 @@ def bundle_private_libraries(binary):
     subprocess.run(['codesign','--force','--sign','-',str(binary)],check=True)
     return bundled
 
+RUNNER_RPATHS=('@loader_path/','@loader_path/../../../lib64')
+
+def runner_module(binary):
+    # A Wine module replacing one of CrossOver's gets CrossOver's search paths: ntdll.so and
+    # win32u.so beside it, and lib64 for what it opens by name (FreeType, MoltenVK).
+    for value in set(rpaths(binary)):
+        subprocess.run(['install_name_tool','-delete_rpath',value,str(binary)],check=True)
+    for value in RUNNER_RPATHS:
+        subprocess.run(['install_name_tool','-add_rpath',value,str(binary)],check=True)
+    subprocess.run(['codesign','--force','--sign','-',str(binary)],check=True)
+
+def stage_kosmickrisp(source,target):
+    # The Khronos loader and the driver, with an ICD manifest naming the driver beside it.
+    source=Path(source).expanduser().resolve()
+    manifest=json.loads((source/'icd'/KK_ICD).read_text())
+    driver=Path(manifest['ICD']['library_path'])
+    if not driver.is_absolute():driver=(source/'icd'/driver).resolve()
+    copy(source/'lib/libvulkan.1.dylib',target/'lib/libvulkan.1.dylib')
+    copy(driver,target/'lib'/driver.name)
+    manifest['ICD']['library_path']='../lib/'+driver.name
+    (target/'icd').mkdir(parents=True,exist_ok=True)
+    (target/'icd'/KK_ICD).write_text(json.dumps(manifest,indent=4)+'\n')
+
 def has_foveation(winemetal):
     # The foveation DXMT reads DXMT_STAY_WARPED; DXMT without the rate-map work does not.
     return b'DXMT_STAY_WARPED' in Path(winemetal).read_bytes()
 
 def prepare(stack_path,bridge,windows_loader,output,build=DEFAULT_BUILD,tools=DEFAULT_TOOLS,native_loader=None,
-            variants_field=False):
+            variants_field=False,vulkan_wine=None,kosmickrisp=None):
     stack=read_stack(stack_path)
+    if (vulkan_wine is None)!=(kosmickrisp is None):raise ValueError('Vulkan needs both the Wine build and KosmicKrisp')
+    vulkan=vulkan_wine is not None
     bridge,windows_loader,output=(Path(p).expanduser().resolve() for p in (bridge,windows_loader,output))
     if not BUILD_ID.fullmatch(build) or '+' in build or '@' in build:raise ValueError('Invalid CrossOver build id')
     tools=tuple(tools)
@@ -233,6 +281,11 @@ def prepare(stack_path,bridge,windows_loader,output,build=DEFAULT_BUILD,tools=DE
         else:
             # Without our i386 build, 32-bit games fall back to Wine's own D3D11.
             dxmt_removes=tuple('i386-windows/'+name for name in DXMT_DLLS)
+        if vulkan:
+            for name in VULKAN_WINE_FILES:
+                copy(Path(vulkan_wine).expanduser()/name,stage/'variants/vulkan'/name)
+                if name.endswith('.so') and is_macho(stage/'variants/vulkan'/name):runner_module(stage/'variants/vulkan'/name)
+            stage_kosmickrisp(kosmickrisp,stage/'kosmickrisp')
         for dll in sorted((stage/'variants').glob('*/*-windows/*.dll')):require_builtin(dll)
         # xrizer loads openxr_loader.dll by name, so it goes in system32 beside the manifest.
         copy(windows_loader,stage/'stage/openxr_loader.dll')
@@ -242,14 +295,14 @@ def prepare(stack_path,bridge,windows_loader,output,build=DEFAULT_BUILD,tools=DE
         # Descriptors name final paths; the folder is renamed into place only when complete.
         (stage/'notproton/variants').mkdir(parents=True)
         (stage/'notproton/plugins').mkdir(parents=True)
-        (stage/'notproton/variants'/CONF_NAME).write_text(render(variant_records(output,build,dxmt_removes)))
-        (stage/'notproton/plugins'/CONF_NAME).write_text(render(plugin_records(output,runtime_json,tools,variants_field,foveation)))
+        (stage/'notproton/variants'/CONF_NAME).write_text(render(variant_records(output,build,dxmt_removes,vulkan)))
+        (stage/'notproton/plugins'/CONF_NAME).write_text(render(plugin_records(output,runtime_json,tools,variants_field,foveation,vulkan)))
         hashes={str(path.relative_to(stage)):hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in sorted(stage.rglob('*')) if path.is_file()}
         (stage/'threshold-notproton.json').write_text(json.dumps({'schema':'threshold-xr/notproton-1',
             'stack':stack['id'],'crossover_build':build,'tools':list(tools),
             'dxmt_i386':'removed' if dxmt_removes else 'replaced',
-            'dxmt_foveation':foveation,'dxmt_libraries':dxmt_libraries,
+            'dxmt_foveation':foveation,'dxmt_libraries':dxmt_libraries,'vulkan':vulkan,
             'native_runtime_json':str(runtime_json),'file_hashes':hashes},indent=2)+'\n')
         stage.rename(output)
     finally:
@@ -283,12 +336,16 @@ if __name__=='__main__':
     parser.add_argument('--tool',action='append',help='NotProton tool the plugin is offered for; repeatable (default notproton-26.3)')
     parser.add_argument('--variants-field',action='store_true',
                         help='name the variants in the plugin; needs a NotProton with plugin "variants" support')
+    parser.add_argument('--vulkan-wine',type=Path,
+                        help='Wine build with Metal objects in winevulkan: '+', '.join(VULKAN_WINE_FILES))
+    parser.add_argument('--kosmickrisp',type=Path,help='KosmicKrisp x86_64: lib/libvulkan.1.dylib and icd/'+KK_ICD)
     parser.add_argument('--install',action='store_true',help='also copy the descriptors into NotProton\'s folders')
     parser.add_argument('--notproton-support',type=Path,default=Path.home()/'Library/Application Support/notproton')
     args=parser.parse_args()
     try:
         result=prepare(args.stack,args.bridge_build,args.windows_loader,args.output,args.crossover_build,
-                       args.tool or DEFAULT_TOOLS,args.native_loader,args.variants_field)
+                       args.tool or DEFAULT_TOOLS,args.native_loader,args.variants_field,
+                       args.vulkan_wine,args.kosmickrisp)
         print(result)
         if args.install:
             for path in install(result,args.notproton_support):print(path)

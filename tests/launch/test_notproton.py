@@ -121,6 +121,30 @@ class NotProton(unittest.TestCase):
             self.assertEqual(values(found[sub],'depends'),[notproton.PLUGIN+'_FOVEATION'])
         self.assertTrue(json.loads((out/'threshold-notproton.json').read_text())['dxmt_foveation'])
 
+    def test_vulkan_variant_and_kosmickrisp_come_together(self):
+        wine=self.root/'vulkan-wine'
+        for name in notproton.VULKAN_WINE_FILES:
+            self.write(wine,name,self.builtin if name.endswith('.dll') else b'fixture')
+        kk=self.root/'kk'
+        driver=self.write(self.root/'kk-build','libvulkan_kosmickrisp.dylib')
+        self.write(kk,'lib/libvulkan.1.dylib')
+        self.write(kk,'icd/'+notproton.KK_ICD,json.dumps({'file_format_version':'1.0.1',
+            'ICD':{'library_path':str(driver),'api_version':'1.4.363'}}).encode())
+        with self.assertRaises(ValueError):self.prepare(vulkan_wine=wine)
+        out=self.prepare(vulkan_wine=wine,kosmickrisp=kk)
+        for name in notproton.VULKAN_WINE_FILES:self.assertTrue((out/'variants/vulkan'/name).is_file(),name)
+        variant=records((out/'notproton/variants'/notproton.CONF_NAME).read_text())[notproton.VULKAN_VARIANT]
+        self.assertEqual((values(variant,'dst'),values(variant,'build')),(['lib/wine'],[notproton.DEFAULT_BUILD]))
+        # The driver travels with the composition and the manifest names it relatively.
+        icd=json.loads((out/'kosmickrisp/icd'/notproton.KK_ICD).read_text())
+        self.assertEqual(icd['ICD']['library_path'],'../lib/libvulkan_kosmickrisp.dylib')
+        self.assertTrue((out/'kosmickrisp/lib/libvulkan_kosmickrisp.dylib').is_file())
+        row=records((out/'notproton/plugins'/notproton.CONF_NAME).read_text())[notproton.PLUGIN+'_VULKAN']
+        env=dict(v.split('=',1) for v in values(row,'env'))
+        self.assertEqual(env['MWXR_LIBVULKAN'],str(out/'kosmickrisp/lib/libvulkan.1.dylib'))
+        self.assertEqual(env['VK_DRIVER_FILES'],str(out/'kosmickrisp/icd'/notproton.KK_ICD))
+        self.assertEqual(values(row,'depends'),[notproton.PLUGIN])
+
     def test_rejects_existing_output_missing_inputs_and_bad_ids(self):
         self.output.mkdir(parents=True)
         with self.assertRaises(ValueError):self.prepare()

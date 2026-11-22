@@ -6,6 +6,8 @@
 | --- | --- | --- |
 | `wineopenxr.dll`, `wineopenxr.so`, the x86_64 Khronos loader | runner variant `threshold-xr-bridge` | the runner's `lib/wine/x86_64-{windows,unix}` |
 | DXMT with the native interop interfaces | runner variant `threshold-xr-dxmt` | the runner's `lib/dxmt` |
+| Wine's Vulkan with Metal objects (optional) | runner variant `threshold-xr-vulkan` | the runner's `lib/wine` |
+| KosmicKrisp for Vulkan games (optional) | plugin `NOTPROTON_THRESHOLD_XR_VULKAN` | `MWXR_LIBVULKAN`, `VK_DRIVER_FILES` |
 | Runtime manifest and Win64 `openxr_loader.dll` | plugin `NOTPROTON_THRESHOLD_XR` (`stage`) | the prefix's `system32` |
 | Runtime selection | the same plugin's `env` | `XR_RUNTIME_JSON` for the Windows loader, `MWXR_NATIVE_RUNTIME_JSON` for the native one |
 | xrizer | plugin `NOTPROTON_THRESHOLD_XR_OPENVR` | `VR_OVERRIDE` |
@@ -45,6 +47,15 @@ Start the native runtime (for example the Monado service) before launching. The 
 
 A NotProton with plugin `variants` support (a proposed change, not yet upstream) adds the variants itself when the plugin is on, and flags a conflicting hand-picked variant in the panel. For that NotProton, prepare with `--variants-field`; step 1 is then unnecessary. Released NotProton refuses a plugin record with that field, so leave it off otherwise.
 
+## Vulkan games
+
+A Vulkan game's images reach the runtime through KosmicKrisp, which can export Metal objects; CrossOver's MoltenVK cannot. Prepare with `--vulkan-wine` and `--kosmickrisp` to add:
+
+- The **Threshold XR Vulkan** variant: `win32u.so`, `winemac.so`, `opengl32.so`, `winevulkan.so` and both `winevulkan.dll`, built together from the runner's own CrossOver source with only two changes. winevulkan exposes `VK_EXT_metal_objects` (`struct vulkan_device` grows, hence the set), and win32u loads the Vulkan library named by `MWXR_LIBVULKAN`, since CrossOver's `CX_LIBVULKAN` applies only with wined3d. They get CrossOver's search paths (`@loader_path/` and `lib64`). Like the others it is pinned to the build.
+- A copy of KosmicKrisp (the Khronos loader, the driver and a manifest naming it relatively) in the composition, and a **Vulkan through KosmicKrisp** plugin row that points `MWXR_LIBVULKAN` and `VK_DRIVER_FILES` at it.
+
+For a Vulkan game pick the Vulkan variant with the bridge variant (the DXMT variant is not needed), and turn on the OpenXR row and **Vulkan through KosmicKrisp**. Foveation is not wired for Vulkan yet. The Wine files come from `~/Code/wine-crossover/sources/wine-vulkan-variant` (branch `vulkan-metal-objects-26.3`), configured like the WoW64 build with CrossOver's library names (`libMoltenVK.dylib`, `libfreetype.dylib`) and stripped.
+
 ## Foveated rendering
 
 When the DXMT variant is a foveation build (it reads `DXMT_STAY_WARPED`), the plugin gets a **Foveated rendering** row under the OpenXR row, with **Foveation centre** (fixed straight ahead), **Foveation strength** (smaller full-rate areas, `0.25,10,22` and `0.25,7,18`, which render fewer pixels and need well-calibrated gaze) and **Foveation falloff** (the Gaussian profile shapes) under it. The row sets what [the launcher's `MWXR_FOVEATION`](build-and-run.md#optional-rendering-settings) would: Monado's angular map provider (`MWXR_FOVEATION_PROVIDER=monado-angular`) with the worn PS VR2 profile `0.3,12,27`, and DXMT's stay-warped rate-map settings. `MWXR_FOVEATION` itself is read only by the launcher scripts, so it does nothing in a NotProton launch option.
@@ -59,7 +70,7 @@ It needs all three pieces from the same foveation line:
 
 - **32-bit games.** `winemetal.so` serves both architectures' `winemetal.dll`, so the DXMT variant never leaves CrossOver's 32-bit DXMT beside it. With a `dxmt/windows-i386` artifact in the stack, its DLLs replace CrossOver's. Without one, the variant removes CrossOver's 32-bit DXMT DLLs, and 32-bit programs, such as launchers, use Wine's own D3D11. The bridge itself is 64-bit only: a 32-bit VR game has no OpenXR runtime.
 - **UEVR.** NotProton cannot start a companion process yet, so UEVR is injected from outside the game, by a launch-option wrapper or by hand; see [UEVR](uevr.md#with-notproton).
-- **D3D11 only for now.** The Vulkan/KosmicKrisp path needs Wine changes that expose native Metal objects. Those would replace files Wine ships, so they would need a build-pinned variant of their own; they are not included yet.
+- **Vulkan is new and not yet run.** Only the generated descriptors have been checked. The Vulkan VR games tried so far use OpenVR, which needs the fix below first. OpenGL games would also need Mesa's Zink `opengl32.dll` staged in the prefix.
 - **OpenVR through xrizer does not work under NotProton yet.** Valve's OpenVR loader uses `VR_OVERRIDE` only when the prefix has an `openvrpaths.vrpath`. NotProton's Steam helper keeps Proton's OpenVR setup, which breaks this either way. With no host path file (`~/.config/openvr/openvrpaths.vrpath`, or `VR_PATHREG_OVERRIDE`'s), it deletes the prefix's file at every launch, so the loader reports no runtime. With one, it clears `VR_OVERRIDE` and points the prefix at `C:\vrclient`. Checked with NotProton 1.2.7's `steam.exe` and Google Earth VR's `openvr_api.dll`. A plugin cannot work around it; NotProton's helper needs to keep a Windows-side `VR_OVERRIDE` and write a path file for it.
 - **No variant dropdowns in NotProton 1.2.7.** The panel's live plugin list is answered in the Steam client, which never learns the tools a variant fits, so the Developer section shows no variant rows. Until a fix lands, put `NOTPROTON_RUNNER_VARIANT=threshold-xr-bridge+threshold-xr-dxmt` before `%command%` in the game's launch options, which is what the dropdowns would write.
 - **Not yet validated** with a real Steam launch or headset. Only the generated descriptors have been checked, with NotProton's launch-side reader.
