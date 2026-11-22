@@ -35,9 +35,9 @@ The variants are pinned to the build with `build =` because `wineopenxr.so` and 
 
 ## Per game
 
-In Steam, open the game's **Properties → Compatibility**, choose the NotProton tool, then in its Developer section:
+In Steam, open the game's **Properties → Compatibility**, choose the NotProton tool, then scroll to the **Developer** section at the bottom of that page. It appears only while a NotProton tool is selected.
 
-1. Pick **Threshold XR bridge** under *OpenXR bridge* and **Threshold XR DXMT** under *DXMT*.
+1. Its first two rows are dropdowns: in **OpenXR bridge Variant** pick **Threshold XR bridge**, and in **DXMT Variant** pick **Threshold XR DXMT**. They are separate from the graphics backend choice.
 2. Choose DXMT as the graphics backend.
 3. Turn on **OpenXR (Threshold XR)**, and **OpenVR through xrizer** for an OpenVR game.
 
@@ -45,10 +45,21 @@ Start the native runtime (for example the Monado service) before launching. Rele
 
 A NotProton with plugin `variants` support (a proposed change, not yet upstream) adds the variants itself when the plugin is on, and flags a conflicting hand-picked variant in the panel. For that NotProton, prepare with `--variants-field`; step 1 is then unnecessary. Released NotProton refuses a plugin record with that field, so leave it off otherwise.
 
+## Foveated rendering
+
+When the DXMT variant is a foveation build (it reads `DXMT_STAY_WARPED`), the plugin gets a **Foveated rendering** row under the OpenXR row, with **Foveation centre** (fixed straight ahead) and **Foveation falloff** (the Gaussian profile shapes) under it. The row sets what [the launcher's `MWXR_FOVEATION`](build-and-run.md#optional-rendering-settings) would: Monado's angular map provider (`MWXR_FOVEATION_PROVIDER=monado-angular`) with the worn PS VR2 profile `0.3,12,27`, and DXMT's stay-warped rate-map settings. `MWXR_FOVEATION` itself is read only by the launcher scripts, so it does nothing in a NotProton launch option.
+
+It needs all three pieces from the same foveation line:
+
+- DXMT from `integration/shared-foveation`, built against the runner's CrossOver Wine and threshold-foveation 0.2. The tool copies the `libthreshold_foveation` it links beside `winemetal.so` and drops the build's absolute rpath.
+- A bridge with the Monado map provider (`monado-rate-maps`), built against that DXMT source so its Windows half gets DXMT foveation.
+- A Monado service and x86_64 client from `integration/foveation-shared-profiles`, one build tag. Without `XR_META_foveation_eye_tracked` the bridge refuses the provider unless the centre is fixed, and the game then gets no OpenXR instance.
+
 ## Limitations
 
 - **32-bit games.** `winemetal.so` serves both architectures' `winemetal.dll`, so the DXMT variant never leaves CrossOver's 32-bit DXMT beside it. With a `dxmt/windows-i386` artifact in the stack, its DLLs replace CrossOver's. Without one, the variant removes CrossOver's 32-bit DXMT DLLs, and 32-bit programs, such as launchers, use Wine's own D3D11. The bridge itself is 64-bit only: a 32-bit VR game has no OpenXR runtime.
 - **UEVR.** NotProton cannot start a companion process yet, so UEVR is injected from outside the game; see [UEVR](uevr.md#with-notproton).
 - **D3D11 only for now.** The Vulkan/KosmicKrisp path needs Wine changes that expose native Metal objects. Those would replace files Wine ships, so they would need a build-pinned variant of their own; they are not included yet.
 - **OpenVR through xrizer does not work under NotProton yet.** Valve's OpenVR loader uses `VR_OVERRIDE` only when the prefix has an `openvrpaths.vrpath`. NotProton's Steam helper keeps Proton's OpenVR setup, which breaks this either way. With no host path file (`~/.config/openvr/openvrpaths.vrpath`, or `VR_PATHREG_OVERRIDE`'s), it deletes the prefix's file at every launch, so the loader reports no runtime. With one, it clears `VR_OVERRIDE` and points the prefix at `C:\vrclient`. Checked with NotProton 1.2.7's `steam.exe` and Google Earth VR's `openvr_api.dll`. A plugin cannot work around it; NotProton's helper needs to keep a Windows-side `VR_OVERRIDE` and write a path file for it.
+- **No variant dropdowns in NotProton 1.2.7.** The panel's live plugin list is answered in the Steam client, which never learns the tools a variant fits, so the Developer section shows no variant rows. Until a fix lands, put `NOTPROTON_RUNNER_VARIANT=threshold-xr-bridge+threshold-xr-dxmt` before `%command%` in the game's launch options, which is what the dropdowns would write.
 - **Not yet validated** with a real Steam launch or headset. Only the generated descriptors have been checked, with NotProton's launch-side reader.

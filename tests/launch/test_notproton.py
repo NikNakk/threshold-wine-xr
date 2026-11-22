@@ -97,6 +97,26 @@ class NotProton(unittest.TestCase):
         inventory=json.loads((out/'threshold-notproton.json').read_text())
         self.assertIn('stage/openxr_loader.dll',inventory['file_hashes'])
 
+    def test_foveation_rows_follow_the_dxmt_build(self):
+        out=self.prepare()
+        found=records((out/'notproton/plugins'/notproton.CONF_NAME).read_text())
+        self.assertNotIn(notproton.PLUGIN+'_FOVEATION',found)
+        self.assertFalse(json.loads((out/'threshold-notproton.json').read_text())['dxmt_foveation'])
+        self.write(Path(self.artifacts['dxmt/macos-x86_64']),'x86_64-unix/winemetal.so',b'..DXMT_STAY_WARPED..')
+        out=notproton.prepare(self.stack,self.bridge,self.loader,self.root/'fov')
+        found=records((out/'notproton/plugins'/notproton.CONF_NAME).read_text())
+        row=found[notproton.PLUGIN+'_FOVEATION']
+        env=dict(v.split('=',1) for v in values(row,'env'))
+        self.assertEqual(values(row,'depends'),[notproton.PLUGIN])
+        # The provider refuses to start without all three DXMT settings, and reads the
+        # profile from MWXR_GAZE_FOVEATION, where a bare 1 would mean full rate.
+        self.assertEqual((env['MWXR_FOVEATION_PROVIDER'],env['DXMT_STAY_WARPED'],env['DXMT_RATE_MAP_POSITION'],
+                          env['DXMT_RATE_MAP_READ']),('monado-angular','external','1','1'))
+        self.assertEqual(env['MWXR_GAZE_FOVEATION'],'0.3,12,27')
+        for sub in ('NOTPROTON_ENV_MWXR_GAZE_FOVEATION_FIXED','NOTPROTON_ENV_MWXR_ANGULAR_PROFILE'):
+            self.assertEqual(values(found[sub],'depends'),[notproton.PLUGIN+'_FOVEATION'])
+        self.assertTrue(json.loads((out/'threshold-notproton.json').read_text())['dxmt_foveation'])
+
     def test_rejects_existing_output_missing_inputs_and_bad_ids(self):
         self.output.mkdir(parents=True)
         with self.assertRaises(ValueError):self.prepare()

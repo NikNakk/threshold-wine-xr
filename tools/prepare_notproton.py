@@ -62,7 +62,29 @@ def variant_records(root,build,dxmt_removes=()):
             *[('remove',path) for path in dxmt_removes]]),
     ]
 
-def plugin_records(root,runtime_json,tools,variants_field=False):
+def foveation_records(scope):
+    # The bridge hands Monado the render geometry and Monado owns gaze, the angular profile
+    # and the map cache (MNDX angular provider); DXMT keeps mapped passes stay-warped and
+    # reconstructs the final image. 0.3,12,27 is the profile worn on the PS VR2.
+    return [
+        (PLUGIN+'_FOVEATION',[('label','Foveated rendering'),
+            ('description','Renders the periphery at a lower rate around the gaze, through the Threshold XR DXMT. Needs a runtime with eye-tracked foveation, such as Monado with a PS VR2.'),
+            ('depends',PLUGIN),
+            ('env','MWXR_FOVEATION_PROVIDER=monado-angular'),('env','MWXR_GAZE_FOVEATION=0.3,12,27'),
+            ('env','DXMT_STAY_WARPED=external'),('env','DXMT_RATE_MAP_POSITION=1'),
+            ('env','DXMT_RATE_MAP_READ=1'),('env','DXMT_RATE_MAP_ATTACHMENT_PROBE=1'),
+            ('env','DXMT_RATE_MAP_RESOURCE_READ=1'),
+            ('description_on','Without eye tracking the runtime refuses it unless the centre is fixed.'),*scope]),
+        ('NOTPROTON_ENV_MWXR_GAZE_FOVEATION_FIXED',[('label','Foveation centre'),
+            ('description','Where the full-rate area sits. Eye tracked follows the gaze.'),
+            ('type','choice'),('depends',PLUGIN+'_FOVEATION'),('choice','1 = Fixed straight ahead'),*scope]),
+        ('NOTPROTON_ENV_MWXR_ANGULAR_PROFILE',[('label','Foveation falloff'),
+            ('description','How the rate falls from the centre to the periphery. Default is smoothstep.'),
+            ('type','choice'),('depends',PLUGIN+'_FOVEATION'),('choice','gaussian-clamped = Gaussian, clamped'),
+            ('choice','gaussian-floor = Gaussian with floor'),('choice','gaussian-core = Core plus Gaussian'),*scope]),
+    ]
+
+def plugin_records(root,runtime_json,tools,variants_field=False,foveation=False):
     scope=[('tools',tool) for tool in tools]
     # Released NotProton refuses a record with a field it does not know, so the plugin
     # names its variants only when asked; otherwise its description asks for them.
@@ -86,6 +108,7 @@ def plugin_records(root,runtime_json,tools,variants_field=False):
             ('description','Scales the resolution the runtime recommends for each eye.'),
             ('type','slider'),('depends',PLUGIN),('default','runtime'),('choice','runtime = Runtime'),
             *[('choice',f'{n} = {n}%') for n in (50,75,100,125,150)],*scope]),
+        *(foveation_records(scope) if foveation else []),
     ]
 
 def copy(source,target):
@@ -131,6 +154,35 @@ def relocate_for_runner(binary,loader):
         subprocess.run(['install_name_tool','-id','@rpath/libopenxr_loader.dylib',str(loader)],check=True)
         subprocess.run(['codesign','--force','--sign','-',str(loader)],check=True)
 
+def bundle_private_libraries(binary):
+    # A library a development build found through an absolute rpath, such as DXMT's
+    # libthreshold_foveation, goes beside the module, and the absolute rpaths go: the
+    # module's own @loader_path entries then find it inside the runner.
+    if not is_macho(binary):return []
+    absolute=[value for value in rpaths(binary) if value.startswith('/')]
+    bundled=[]
+    for row in subprocess.check_output(['otool','-L',str(binary)],text=True).splitlines()[1:]:
+        dependency=row.strip().split(' (compatibility')[0]
+        name=dependency.removeprefix('@rpath/')
+        if dependency==name or '/' in name or not name.endswith('.dylib'):continue
+        found=next((Path(d)/name for d in absolute if (Path(d)/name).exists()),None)
+        if not found:continue
+        target=binary.parent/name
+        shutil.copy2(found.resolve(),target)
+        subprocess.run(['install_name_tool','-id','@rpath/'+name,str(target)],check=True)
+        subprocess.run(['codesign','--force','--sign','-',str(target)],check=True)
+        bundled.append(name)
+    for value in set(absolute):
+        subprocess.run(['install_name_tool','-delete_rpath',value,str(binary)],check=True)
+    if '@loader_path' not in rpaths(binary) and '@loader_path/' not in rpaths(binary):
+        subprocess.run(['install_name_tool','-add_rpath','@loader_path',str(binary)],check=True)
+    subprocess.run(['codesign','--force','--sign','-',str(binary)],check=True)
+    return bundled
+
+def has_foveation(winemetal):
+    # The foveation DXMT reads DXMT_STAY_WARPED; DXMT without the rate-map work does not.
+    return b'DXMT_STAY_WARPED' in Path(winemetal).read_bytes()
+
 def prepare(stack_path,bridge,windows_loader,output,build=DEFAULT_BUILD,tools=DEFAULT_TOOLS,native_loader=None,
             variants_field=False):
     stack=read_stack(stack_path)
@@ -157,7 +209,10 @@ def prepare(stack_path,bridge,windows_loader,output,build=DEFAULT_BUILD,tools=DE
         copy(loader,unix/'libopenxr_loader.dylib')
         relocate_for_runner(unix/'wineopenxr.so',unix/'libopenxr_loader.dylib')
         copy(windows_bridge/'x86_64-windows/wineopenxr.dll',stage/'variants/bridge/x86_64-windows/wineopenxr.dll')
-        copy(Path(artifacts['dxmt/macos-x86_64'])/'x86_64-unix/winemetal.so',stage/'variants/dxmt/x86_64-unix/winemetal.so')
+        winemetal=stage/'variants/dxmt/x86_64-unix/winemetal.so'
+        copy(Path(artifacts['dxmt/macos-x86_64'])/'x86_64-unix/winemetal.so',winemetal)
+        dxmt_libraries=bundle_private_libraries(winemetal)
+        foveation=has_foveation(winemetal)
         for name in DXMT_DLLS:
             copy(Path(artifacts['dxmt/windows-x86_64'])/'x86_64-windows'/name,stage/'variants/dxmt/x86_64-windows'/name)
         if 'dxmt/windows-i386' in artifacts:
@@ -177,12 +232,13 @@ def prepare(stack_path,bridge,windows_loader,output,build=DEFAULT_BUILD,tools=DE
         (stage/'notproton/variants').mkdir(parents=True)
         (stage/'notproton/plugins').mkdir(parents=True)
         (stage/'notproton/variants'/CONF_NAME).write_text(render(variant_records(output,build,dxmt_removes)))
-        (stage/'notproton/plugins'/CONF_NAME).write_text(render(plugin_records(output,runtime_json,tools,variants_field)))
+        (stage/'notproton/plugins'/CONF_NAME).write_text(render(plugin_records(output,runtime_json,tools,variants_field,foveation)))
         hashes={str(path.relative_to(stage)):hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in sorted(stage.rglob('*')) if path.is_file()}
         (stage/'threshold-notproton.json').write_text(json.dumps({'schema':'threshold-xr/notproton-1',
             'stack':stack['id'],'crossover_build':build,'tools':list(tools),
             'dxmt_i386':'removed' if dxmt_removes else 'replaced',
+            'dxmt_foveation':foveation,'dxmt_libraries':dxmt_libraries,
             'native_runtime_json':str(runtime_json),'file_hashes':hashes},indent=2)+'\n')
         stage.rename(output)
     finally:
