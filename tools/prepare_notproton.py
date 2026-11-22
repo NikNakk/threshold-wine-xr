@@ -188,6 +188,19 @@ def relocate_for_runner(binary,loader):
         subprocess.run(['install_name_tool','-id','@rpath/libopenxr_loader.dylib',str(loader)],check=True)
         subprocess.run(['codesign','--force','--sign','-',str(loader)],check=True)
 
+# threshold-foveation shares texture bindings between copies in one process from 0.2.1;
+# before that, the copy beside winemetal.so could not see maps bound by Monado's client.
+SHARED_BINDINGS_VERSION=(0,2,1)
+
+def require_shared_bindings(library):
+    if not library.name.startswith('libthreshold_foveation') or not is_macho(library):return
+    first=subprocess.check_output(['otool','-L',str(library)],text=True).splitlines()[1]
+    found=re.search(r'current version ([0-9.]+)',first)
+    version=tuple(int(part) for part in found.group(1).split('.')) if found else ()
+    if version<SHARED_BINDINGS_VERSION:
+        raise ValueError(f'{library} is threshold-foveation {".".join(map(str,version)) or "of unknown version"}; '
+                         'DXMT needs 0.2.1 or later to share texture bindings with Monado')
+
 def bundle_private_libraries(binary):
     # A library a development build found through an absolute rpath, such as DXMT's
     # libthreshold_foveation, goes beside the module, and the absolute rpaths go: the
@@ -202,6 +215,7 @@ def bundle_private_libraries(binary):
         found=next((Path(d)/name for d in absolute if (Path(d)/name).exists()),None)
         if not found:continue
         target=binary.parent/name
+        require_shared_bindings(found.resolve())
         shutil.copy2(found.resolve(),target)
         subprocess.run(['install_name_tool','-id','@rpath/'+name,str(target)],check=True)
         subprocess.run(['codesign','--force','--sign','-',str(target)],check=True)

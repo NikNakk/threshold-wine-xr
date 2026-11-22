@@ -62,7 +62,7 @@ When the DXMT variant is a foveation build (it reads `DXMT_STAY_WARPED`), the pl
 
 It needs all three pieces from the same foveation line:
 
-- DXMT from `integration/shared-foveation`, built against the runner's CrossOver Wine and threshold-foveation 0.2. The tool copies the `libthreshold_foveation` it links beside `winemetal.so` and drops the build's absolute rpath.
+- DXMT from `integration/shared-foveation`, built against the runner's CrossOver Wine and threshold-foveation 0.2.1 or later, whose texture bindings every copy of the library in the game shares. The tool copies the `libthreshold_foveation` it links beside `winemetal.so` and drops the build's absolute rpath.
 - A bridge with the Monado map provider (`monado-rate-maps`), built against that DXMT source so its Windows half gets DXMT foveation.
 - A Monado service and x86_64 client from `integration/foveation-shared-profiles`, one build tag. Without `XR_META_foveation_eye_tracked` the bridge refuses the provider unless the centre is fixed, and the game then gets no OpenXR instance.
 
