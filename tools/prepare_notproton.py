@@ -97,7 +97,13 @@ def foveation_records(scope):
             ('env','DXMT_STAY_WARPED=external'),('env','DXMT_RATE_MAP_POSITION=1'),
             ('env','DXMT_RATE_MAP_READ=1'),('env','DXMT_RATE_MAP_ATTACHMENT_PROBE=1'),
             ('env','DXMT_RATE_MAP_RESOURCE_READ=1'),
+            # Vulkan games: Monado publishes maps and per-eye profiles on the swapchain images
+            # and KosmicKrisp foveates the game's own eye targets from them.
+            ('env','KK_IMPLICIT_FDM=auto'),('env','MESA_KK_EXPERIMENTAL=fdm_rate'),
             ('description_on','Without eye tracking the runtime refuses it unless the centre is fixed.'),*scope]),
+        ('NOTPROTON_ENV_KK_IMPLICIT_SINGLE',[('label','Single-sample eye targets'),
+            ('description','Vulkan games through KosmicKrisp: also foveate eye targets without multisampling, as The Talos Principle VR renders.'),
+            ('type','choice'),('depends',PLUGIN+'_FOVEATION'),('choice','1 = Foveate them'),*scope]),
         ('NOTPROTON_ENV_MWXR_GAZE_FOVEATION_FIXED',[('label','Foveation centre'),
             ('description','Where the full-rate area sits. Eye tracked follows the gaze.'),
             ('type','choice'),('depends',PLUGIN+'_FOVEATION'),('choice','1 = Fixed straight ahead'),*scope]),

@@ -54,7 +54,7 @@ A Vulkan game's images reach the runtime through KosmicKrisp, which can export M
 - The **Threshold XR Vulkan** variant: `win32u.so`, `winemac.so`, `opengl32.so`, `winevulkan.so` and both `winevulkan.dll`, built together from the runner's own CrossOver source with only two changes. winevulkan exposes `VK_EXT_metal_objects` (`struct vulkan_device` grows, hence the set), and win32u loads the Vulkan library named by `MWXR_LIBVULKAN`, since CrossOver's `CX_LIBVULKAN` applies only with wined3d. They get CrossOver's search paths (`@loader_path/` and `lib64`). Like the others it is pinned to the build.
 - A copy of KosmicKrisp (the Khronos loader, the driver and a manifest naming it relatively) in the composition, and a **Vulkan through KosmicKrisp** plugin row that points `MWXR_LIBVULKAN` and `VK_DRIVER_FILES` at it.
 
-For a Vulkan game pick the Vulkan variant with the bridge variant (the DXMT variant is not needed), and turn on the OpenXR row and **Vulkan through KosmicKrisp**. Foveation is not wired for Vulkan yet. The Wine files come from `~/Code/wine-crossover/sources/wine-vulkan-variant` (branch `vulkan-metal-objects-26.3`), configured like the WoW64 build with CrossOver's library names (`libMoltenVK.dylib`, `libfreetype.dylib`) and stripped.
+For a Vulkan game pick the Vulkan variant with the bridge variant (the DXMT variant is not needed), and turn on the OpenXR row and **Vulkan through KosmicKrisp**. The Wine files come from `~/Code/wine-crossover/sources/wine-vulkan-variant` (branch `vulkan-metal-objects-26.3`), configured like the WoW64 build with CrossOver's library names (`libMoltenVK.dylib`, `libfreetype.dylib`) and stripped.
 
 ## Foveated rendering
 
@@ -64,7 +64,9 @@ It needs all three pieces from the same foveation line:
 
 - DXMT from `integration/shared-foveation`, built against the runner's CrossOver Wine and threshold-foveation 0.2.1 or later, whose texture bindings every copy of the library in the game shares. The tool copies the `libthreshold_foveation` it links beside `winemetal.so` and drops the build's absolute rpath.
 - A bridge with the Monado map provider (`monado-rate-maps`), built against that DXMT source so its Windows half gets DXMT foveation.
-- A Monado service and x86_64 client from `integration/foveation-shared-profiles`, one build tag. Without `XR_META_foveation_eye_tracked` the bridge refuses the provider unless the centre is fixed, and the game then gets no OpenXR instance.
+- A Monado service and x86_64 client from `integration/foveation-image-maps`, one build tag. Without `XR_META_foveation_eye_tracked` the bridge refuses the provider unless the centre is fixed, and the game then gets no OpenXR instance.
+
+For a Vulkan game the same row works differently. The bridge applies the angular profile to each swapchain it creates (`xrUpdateSwapchainFB`), and Monado then binds a map and the per-eye profile on every image the game acquires, through threshold-foveation (0.3 or later). KosmicKrisp, prepared from `integration/kk-implicit-runtime-profiles` against that library, reads the profile from the images it imported (`KK_IMPLICIT_FDM=auto`, `MESA_KK_EXPERIMENTAL=fdm_rate`, both set by the row) and foveates the game's own multisampled eye targets, staying warped until the frame is copied out. **Single-sample eye targets** extends that to targets without multisampling, which The Talos Principle VR needs. The same driver path serves OpenGL through Zink and D3D12 through VKD3D. The DXMT settings in the row are ignored by a Vulkan game.
 
 ## Limitations
 
