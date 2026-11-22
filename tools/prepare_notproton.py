@@ -79,6 +79,12 @@ def foveation_records(scope):
         ('NOTPROTON_ENV_MWXR_GAZE_FOVEATION_FIXED',[('label','Foveation centre'),
             ('description','Where the full-rate area sits. Eye tracked follows the gaze.'),
             ('type','choice'),('depends',PLUGIN+'_FOVEATION'),('choice','1 = Fixed straight ahead'),*scope]),
+        # MWXR_GAZE_FOVEATION above keeps foveation on and would win over a row of the same
+        # name, so the row sets the bridge's profile override instead.
+        ('NOTPROTON_ENV_MWXR_GAZE_FOVEATION_PROFILE',[('label','Foveation strength'),
+            ('description','How much of the view keeps full detail. Default is full rate within 12 degrees of the centre, easing to 0.3 by 27 degrees.'),
+            ('type','choice'),('depends',PLUGIN+'_FOVEATION'),
+            ('choice','0.25,10,22 = Fewer pixels: full rate within 10 degrees, 0.25 beyond 22'),*scope]),
         ('NOTPROTON_ENV_MWXR_ANGULAR_PROFILE',[('label','Foveation falloff'),
             ('description','How the rate falls from the centre to the periphery. Default is smoothstep.'),
             ('type','choice'),('depends',PLUGIN+'_FOVEATION'),('choice','gaussian-clamped = Gaussian, clamped'),

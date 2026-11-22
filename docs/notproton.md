@@ -47,7 +47,7 @@ A NotProton with plugin `variants` support (a proposed change, not yet upstream)
 
 ## Foveated rendering
 
-When the DXMT variant is a foveation build (it reads `DXMT_STAY_WARPED`), the plugin gets a **Foveated rendering** row under the OpenXR row, with **Foveation centre** (fixed straight ahead) and **Foveation falloff** (the Gaussian profile shapes) under it. The row sets what [the launcher's `MWXR_FOVEATION`](build-and-run.md#optional-rendering-settings) would: Monado's angular map provider (`MWXR_FOVEATION_PROVIDER=monado-angular`) with the worn PS VR2 profile `0.3,12,27`, and DXMT's stay-warped rate-map settings. `MWXR_FOVEATION` itself is read only by the launcher scripts, so it does nothing in a NotProton launch option.
+When the DXMT variant is a foveation build (it reads `DXMT_STAY_WARPED`), the plugin gets a **Foveated rendering** row under the OpenXR row, with **Foveation centre** (fixed straight ahead), **Foveation strength** (a smaller full-rate area, `0.25,10,22`, which renders fewer pixels) and **Foveation falloff** (the Gaussian profile shapes) under it. The row sets what [the launcher's `MWXR_FOVEATION`](build-and-run.md#optional-rendering-settings) would: Monado's angular map provider (`MWXR_FOVEATION_PROVIDER=monado-angular`) with the worn PS VR2 profile `0.3,12,27`, and DXMT's stay-warped rate-map settings. `MWXR_FOVEATION` itself is read only by the launcher scripts, so it does nothing in a NotProton launch option.
 
 It needs all three pieces from the same foveation line:
 
