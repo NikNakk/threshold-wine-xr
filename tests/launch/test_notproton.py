@@ -92,7 +92,7 @@ class NotProton(unittest.TestCase):
         self.assertEqual(manifest['runtime']['library_path'],'C:\\windows\\system32\\wineopenxr.dll')
         openvr=found[notproton.PLUGIN+'_OPENVR']
         self.assertEqual(values(openvr,'depends'),[notproton.PLUGIN])
-        self.assertEqual(values(openvr,'env'),['VR_OVERRIDE=Z:'+str(out/'openvr').replace('/','\\')])
+        self.assertEqual(values(openvr,'env')[0],'VR_OVERRIDE=Z:'+str(out/'openvr').replace('/','\\'))
         for record in found.values():
             self.assertEqual(values(record,'tools'),['notproton-26.3','notproton-fex-rosetta*'])
         inventory=json.loads((out/'threshold-notproton.json').read_text())
@@ -122,6 +122,13 @@ class NotProton(unittest.TestCase):
                     'NOTPROTON_ENV_MWXR_ANGULAR_PROFILE'):
             self.assertEqual(values(found[sub],'depends'),[notproton.PLUGIN+'_FOVEATION'])
         self.assertTrue(json.loads((out/'threshold-notproton.json').read_text())['dxmt_foveation'])
+
+    def test_xrizer_logs_inside_the_prefix(self):
+        out=self.prepare()
+        row=records((out/'notproton/plugins'/notproton.CONF_NAME).read_text())[notproton.PLUGIN+'_OPENVR']
+        env=dict(v.split('=',1) for v in values(row,'env'))
+        self.assertEqual(env['XRIZER_STATE_HOME'],'C:\\ProgramData')
+        self.assertEqual(env['RUST_LOG'],'xrizer=info')
 
     def test_vulkan_variant_and_kosmickrisp_come_together(self):
         wine=self.root/'vulkan-wine'

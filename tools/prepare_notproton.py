@@ -139,7 +139,10 @@ def plugin_records(root,runtime_json,tools,variants_field=False,foveation=False,
         (PLUGIN+'_OPENVR',[('label','OpenVR through xrizer'),
             ('description','Sends the game\'s own OpenVR loader to xrizer, which translates to OpenXR.'),
             ('depends',PLUGIN),('requires',root/'openvr/bin/vrclient_x64.dll'),
-            ('env','VR_OVERRIDE='+windows_path(root/'openvr')),*scope]),
+            ('env','VR_OVERRIDE='+windows_path(root/'openvr')),
+            # NotProton loses a game's stderr, so xrizer logs to the prefix's
+            # C:\ProgramData\xrizer\xrizer.txt.
+            ('env','XRIZER_STATE_HOME=C:\\ProgramData'),('env','RUST_LOG=xrizer=info'),*scope]),
         ('NOTPROTON_ENV_XRT_MACOS_CLIENT_COMPOSITOR',[('label','Client compositor'),
             ('description','Overrides the native runtime\'s client compositor setting.'),
             ('type','choice'),('depends',PLUGIN),('choice','0 = Off'),('choice','1 = On'),*scope]),
