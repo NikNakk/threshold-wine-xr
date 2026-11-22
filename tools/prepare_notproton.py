@@ -27,7 +27,6 @@ DXMT_VARIANT='threshold-xr-dxmt'
 PLUGIN='NOTPROTON_THRESHOLD_XR'
 MANIFEST_NAME='wineopenxr64.json'
 DXMT_DLLS=('d3d10core.dll','d3d11.dll','dxgi.dll','winemetal.dll')
-OLD_LOADER_REFERENCE='@loader_path/../lib/libopenxr_loader.dylib'
 BUILD_ID=re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 TOOL_NAME=re.compile(r'[A-Za-z0-9._-]+\*?\Z')
 MACHO_MAGIC={b'\xcf\xfa\xed\xfe',b'\xca\xfe\xba\xbe'}
@@ -105,14 +104,30 @@ def require_builtin(path):
 def is_macho(path):
     with open(path,'rb') as handle:return handle.read(4) in MACHO_MAGIC
 
-def relink_loader(binary):
-    # Older packaged modules find the loader one folder up; inside a runner it sits beside them.
-    if not is_macho(binary):return
-    if OLD_LOADER_REFERENCE not in subprocess.check_output(['otool','-L',str(binary)],text=True):return
-    subprocess.run(['install_name_tool','-change',OLD_LOADER_REFERENCE,'@loader_path/libopenxr_loader.dylib',str(binary)],check=True)
-    subprocess.run(['codesign','--force','--sign','-',str(binary)],check=True)
+def rpaths(binary):
+    lines=subprocess.check_output(['otool','-l',str(binary)],text=True).splitlines()
+    return [lines[i+2].strip().split('path ',1)[1].rsplit(' (offset',1)[0]
+            for i,line in enumerate(lines) if line.strip()=='cmd LC_RPATH']
 
-def prepare(stack_path,bridge,windows_loader,output,build=DEFAULT_BUILD,tools=DEFAULT_TOOLS):
+def relocate_for_runner(binary,loader):
+    # Inside a runner the module sits beside the runner's own ntdll.so and the loader copied
+    # here, so @loader_path is its only search path. Any other rpath, such as a development
+    # SDK's, would load a second ntdll.so into the process.
+    if not is_macho(binary):return
+    for row in subprocess.check_output(['otool','-L',str(binary)],text=True).splitlines()[2:]:
+        dependency=row.strip().split(' (compatibility')[0]
+        name=Path(dependency).name
+        if name in ('ntdll.so','libopenxr_loader.dylib') and dependency!='@rpath/'+name:
+            subprocess.run(['install_name_tool','-change',dependency,'@rpath/'+name,str(binary)],check=True)
+    for value in set(rpaths(binary)):
+        subprocess.run(['install_name_tool','-delete_rpath',value,str(binary)],check=True)
+    subprocess.run(['install_name_tool','-add_rpath','@loader_path',str(binary)],check=True)
+    subprocess.run(['codesign','--force','--sign','-',str(binary)],check=True)
+    if is_macho(loader):
+        subprocess.run(['install_name_tool','-id','@rpath/libopenxr_loader.dylib',str(loader)],check=True)
+        subprocess.run(['codesign','--force','--sign','-',str(loader)],check=True)
+
+def prepare(stack_path,bridge,windows_loader,output,build=DEFAULT_BUILD,tools=DEFAULT_TOOLS,native_loader=None):
     stack=read_stack(stack_path)
     bridge,windows_loader,output=(Path(p).expanduser().resolve() for p in (bridge,windows_loader,output))
     if not BUILD_ID.fullmatch(build) or '+' in build or '@' in build:raise ValueError('Invalid CrossOver build id')
@@ -132,9 +147,10 @@ def prepare(stack_path,bridge,windows_loader,output,build=DEFAULT_BUILD,tools=DE
     try:
         unix=stage/'variants/bridge/x86_64-unix'
         copy(bridge/'x86_64-unix/wineopenxr.so',unix/'wineopenxr.so')
-        if (bridge/'lib/libopenxr_loader.dylib').is_file():
-            copy(bridge/'lib/libopenxr_loader.dylib',unix/'libopenxr_loader.dylib')
-            relink_loader(unix/'wineopenxr.so')
+        # A package carries its loader; a development build names one with --native-loader.
+        loader=Path(native_loader).expanduser() if native_loader else bridge/'lib/libopenxr_loader.dylib'
+        copy(loader,unix/'libopenxr_loader.dylib')
+        relocate_for_runner(unix/'wineopenxr.so',unix/'libopenxr_loader.dylib')
         copy(windows_bridge/'x86_64-windows/wineopenxr.dll',stage/'variants/bridge/x86_64-windows/wineopenxr.dll')
         copy(Path(artifacts['dxmt/macos-x86_64'])/'x86_64-unix/winemetal.so',stage/'variants/dxmt/x86_64-unix/winemetal.so')
         for name in DXMT_DLLS:
@@ -190,13 +206,15 @@ if __name__=='__main__':
     parser.add_argument('--bridge-build',type=Path,required=True)
     parser.add_argument('--windows-loader',type=Path,required=True)
     parser.add_argument('--output',type=Path,required=True)
+    parser.add_argument('--native-loader',type=Path,help='x86_64 libopenxr_loader.dylib, when the bridge input has no lib/ copy')
     parser.add_argument('--crossover-build',default=DEFAULT_BUILD,help='runner build the bridge was compiled for (default %(default)s)')
     parser.add_argument('--tool',action='append',help='NotProton tool the plugin is offered for; repeatable (default notproton-26.3)')
     parser.add_argument('--install',action='store_true',help='also copy the descriptors into NotProton\'s folders')
     parser.add_argument('--notproton-support',type=Path,default=Path.home()/'Library/Application Support/notproton')
     args=parser.parse_args()
     try:
-        result=prepare(args.stack,args.bridge_build,args.windows_loader,args.output,args.crossover_build,args.tool or DEFAULT_TOOLS)
+        result=prepare(args.stack,args.bridge_build,args.windows_loader,args.output,args.crossover_build,
+                       args.tool or DEFAULT_TOOLS,args.native_loader)
         print(result)
         if args.install:
             for path in install(result,args.notproton_support):print(path)

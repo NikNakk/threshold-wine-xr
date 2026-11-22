@@ -113,6 +113,13 @@ class NotProton(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Wine builtin'):self.prepare()
         self.assertFalse(self.output.exists())
 
+    def test_development_build_needs_a_named_loader(self):
+        (self.bridge/'lib/libopenxr_loader.dylib').unlink()
+        with self.assertRaisesRegex(ValueError,'libopenxr_loader'):self.prepare()
+        loader=self.write(self.root,'loader/libopenxr_loader.dylib',b'loader')
+        out=self.prepare(native_loader=loader)
+        self.assertEqual((out/'variants/bridge/x86_64-unix/libopenxr_loader.dylib').read_bytes(),b'loader')
+
     def test_install_replaces_only_its_own_descriptors(self):
         out=self.prepare();support=self.root/'support'
         foreign=self.write(support,'plugins/'+notproton.CONF_NAME,b'[NOTPROTON_MINE]\nlabel = Mine\n')
