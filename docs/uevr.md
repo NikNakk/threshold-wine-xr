@@ -34,7 +34,15 @@ Games running UEVR commonly crash on quit: the engine's allocator frees memory U
 
 ## With NotProton
 
-NotProton cannot yet start a companion process beside a game, so the injector is run from outside the game, in its prefix. After pressing Play:
+NotProton cannot yet start a companion process beside a game, so the injector is run from outside the game, in its prefix. The simplest way is the game's Steam launch options:
+
+```text
+MWXR_UEVR_DIR=$HOME/UEVR/current /path/to/threshold-wine-xr/scripts/notproton-uevr-launch.zsh %command%
+```
+
+NotProton runs launch options through `/bin/sh`, so the wrapper receives the compat tool's command. It runs it unchanged and, for the game's own launch only, waits in the background (up to `MWXR_UEVR_START_TIMEOUT`, 180 s) for the game's wineserver, then runs `notproton-uevr.zsh` for it. Its progress goes to `uevr-launch.log` in the game's compatdata folder. Other `MWXR_UEVR_*` settings can go in the launch options too.
+
+To inject by hand instead, after pressing Play:
 
 ```zsh
 MWXR_UEVR_DIR="$HOME/UEVR/current" ./scripts/notproton-uevr.zsh APPID
