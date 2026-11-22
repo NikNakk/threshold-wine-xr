@@ -85,6 +85,7 @@ class NotProton(unittest.TestCase):
         main=found[notproton.PLUGIN]
         env=dict(v.split('=',1) for v in values(main,'env'))
         self.assertEqual(env['XR_RUNTIME_JSON'],'C:\\windows\\system32\\'+notproton.MANIFEST_NAME)
+        self.assertEqual(env['MWXR_LOG_FILE'],'wineopenxr.log')
         self.assertEqual(env['MWXR_NATIVE_RUNTIME_JSON'],str(Path(self.artifacts['monado/macos-x86_64'])/'share/openxr/1/openxr_monado.json'))
         self.assertEqual(values(main,'stage'),[str(out/'stage')])
         manifest=json.loads((out/'stage'/notproton.MANIFEST_NAME).read_text())

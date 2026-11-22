@@ -41,7 +41,7 @@ In Steam, open the game's **Properties → Compatibility**, choose the NotProton
 2. Choose DXMT as the graphics backend.
 3. Turn on **OpenXR (Threshold XR)**, and **OpenVR through xrizer** for an OpenVR game.
 
-Start the native runtime (for example the Monado service) before launching. Released NotProton cannot tie a plugin to a variant. If you turn on the plugin without choosing the variants, the game starts with no OpenXR runtime.
+Start the native runtime (for example the Monado service) before launching. The bridge's messages, and the Monado client's, go to `wineopenxr.log` in the game's compatdata folder (`steamapps/compatdata/APPID`), beside NotProton's own `notproton-run.log`. Released NotProton cannot tie a plugin to a variant. If you turn on the plugin without choosing the variants, the game starts with no OpenXR runtime.
 
 A NotProton with plugin `variants` support (a proposed change, not yet upstream) adds the variants itself when the plugin is on, and flags a conflicting hand-picked variant in the panel. For that NotProton, prepare with `--variants-field`; step 1 is then unnecessary. Released NotProton refuses a plugin record with that field, so leave it off otherwise.
 

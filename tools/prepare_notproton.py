@@ -26,6 +26,7 @@ BRIDGE_VARIANT='threshold-xr-bridge'
 DXMT_VARIANT='threshold-xr-dxmt'
 PLUGIN='NOTPROTON_THRESHOLD_XR'
 MANIFEST_NAME='wineopenxr64.json'
+LOG_NAME='wineopenxr.log'
 DXMT_DLLS=('d3d10core.dll','d3d11.dll','dxgi.dll','winemetal.dll')
 BUILD_ID=re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 TOOL_NAME=re.compile(r'[A-Za-z0-9._-]+\*?\Z')
@@ -96,6 +97,9 @@ def plugin_records(root,runtime_json,tools,variants_field=False,foveation=False)
             ('section','dev'),*needs,('requires',root/'stage'/MANIFEST_NAME),('stage',root/'stage'),
             ('env','XR_RUNTIME_JSON=C:\\windows\\system32\\'+MANIFEST_NAME),
             ('env','MWXR_NATIVE_RUNTIME_JSON='+str(runtime_json)),
+            # A bridge with MWXR_LOG_FILE support puts its messages in the game's compatdata
+            # folder, since NotProton starts the game without a terminal; others ignore it.
+            ('env','MWXR_LOG_FILE='+LOG_NAME),
             ('description_on','Start the native OpenXR runtime before the game.'),*scope]),
         (PLUGIN+'_OPENVR',[('label','OpenVR through xrizer'),
             ('description','Sends the game\'s own OpenVR loader to xrizer, which translates to OpenXR.'),
