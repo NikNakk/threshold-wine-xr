@@ -1,0 +1,145 @@
+# Copyright 2026 Nick Kennedy
+# SPDX-License-Identifier: LGPL-2.1-or-later
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+ROOT=Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(ROOT/'tools'))
+import managed_profiles as profiles
+import prepare_notproton as notproton
+
+def records(text):
+    """A minimal reader of the descriptor grammar, for checking our own output."""
+    result={};current=None
+    for line in text.splitlines():
+        line=line.strip()
+        if not line or line.startswith('#'):continue
+        if line.startswith('['):current=line[1:-1].strip();result[current]=[];continue
+        name,value=line.split('=',1);result[current].append((name.strip(),value.strip()))
+    return result
+
+def values(record,name):
+    return [v for n,v in record if n==name]
+
+class NotProton(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory(prefix='notproton profile ');self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name).resolve();self.bridge=self.root/'bridge'
+        def write(base,name,data=b'fixture'):
+            path=base/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data);return path
+        self.write=write
+        builtin=b'MZ'+b'\0'*62+b'Wine builtin DLL'
+        self.builtin=builtin
+        for name in ['x86_64-unix/wineopenxr.so','lib/libopenxr_loader.dylib']:write(self.bridge,name)
+        write(self.bridge,'x86_64-windows/wineopenxr.dll',builtin)
+        self.loader=write(self.root,'openxr_loader.dll')
+        artifacts={key:str(self.root/key) for key in ['monado/macos-x86_64','xrizer/windows-x86_64','dxmt/macos-x86_64','dxmt/windows-x86_64']}
+        write(Path(artifacts['monado/macos-x86_64']),'share/openxr/1/openxr_monado.json',b'{"runtime":{"library_path":"x"}}')
+        write(Path(artifacts['xrizer/windows-x86_64']),'bin/vrclient_x64.dll')
+        write(Path(artifacts['dxmt/macos-x86_64']),'x86_64-unix/winemetal.so')
+        for name in notproton.DXMT_DLLS:write(Path(artifacts['dxmt/windows-x86_64']),'x86_64-windows/'+name,builtin)
+        self.artifacts=artifacts
+        self.stack=write(self.root,'stack.json',json.dumps({'schema':profiles.SCHEMA,'id':'np-test','artifacts':artifacts}).encode())
+        self.output=self.root/'Application Support/notproton-xr'
+
+    def prepare(self,**options):
+        return notproton.prepare(self.stack,self.bridge,self.loader,self.output,**options)
+
+    def test_variants_lay_bridge_and_dxmt_over_the_runner_for_one_build(self):
+        out=self.prepare()
+        for name in ['variants/bridge/x86_64-unix/wineopenxr.so','variants/bridge/x86_64-unix/libopenxr_loader.dylib',
+                     'variants/bridge/x86_64-windows/wineopenxr.dll','variants/dxmt/x86_64-unix/winemetal.so',
+                     *['variants/dxmt/x86_64-windows/'+n for n in notproton.DXMT_DLLS],
+                     'stage/openxr_loader.dll','openvr/bin/vrclient_x64.dll']:
+            self.assertTrue((out/name).is_file(),name)
+        found=records((out/'notproton/variants'/notproton.CONF_NAME).read_text())
+        self.assertEqual(set(found),{notproton.BRIDGE_VARIANT,notproton.DXMT_VARIANT})
+        bridge=found[notproton.BRIDGE_VARIANT]
+        self.assertEqual(values(bridge,'src'),[str(out/'variants/bridge')])
+        self.assertEqual(values(bridge,'dst'),['lib/wine'])
+        self.assertEqual(values(found[notproton.DXMT_VARIANT],'dst'),['lib/dxmt'])
+        for record in found.values():self.assertEqual(values(record,'build'),[notproton.DEFAULT_BUILD])
+
+    def test_dxmt_i386_is_ours_or_removed_never_crossovers(self):
+        out=self.prepare()
+        record=records((out/'notproton/variants'/notproton.CONF_NAME).read_text())[notproton.DXMT_VARIANT]
+        self.assertEqual(values(record,'remove'),['i386-windows/'+n for n in notproton.DXMT_DLLS])
+        self.assertFalse((out/'variants/dxmt/i386-windows').exists())
+        import shutil;shutil.rmtree(out)
+        stack=json.loads(self.stack.read_text())
+        stack['artifacts']['dxmt/windows-i386']=str(self.root/'dxmt/windows-i386')
+        for name in notproton.DXMT_DLLS:self.write(self.root/'dxmt/windows-i386','i386-windows/'+name,self.builtin)
+        self.stack.write_text(json.dumps(stack))
+        out=self.prepare()
+        record=records((out/'notproton/variants'/notproton.CONF_NAME).read_text())[notproton.DXMT_VARIANT]
+        self.assertEqual(values(record,'remove'),[])
+        for name in notproton.DXMT_DLLS:self.assertTrue((out/'variants/dxmt/i386-windows'/name).is_file())
+
+    def test_plugin_points_both_loaders_at_the_right_runtime(self):
+        out=self.prepare(tools=['notproton-26.3','notproton-fex-rosetta*'])
+        found=records((out/'notproton/plugins'/notproton.CONF_NAME).read_text())
+        main=found[notproton.PLUGIN]
+        env=dict(v.split('=',1) for v in values(main,'env'))
+        self.assertEqual(env['XR_RUNTIME_JSON'],'C:\\windows\\system32\\'+notproton.MANIFEST_NAME)
+        self.assertEqual(env['MWXR_NATIVE_RUNTIME_JSON'],str(Path(self.artifacts['monado/macos-x86_64'])/'share/openxr/1/openxr_monado.json'))
+        self.assertEqual(values(main,'stage'),[str(out/'stage')])
+        manifest=json.loads((out/'stage'/notproton.MANIFEST_NAME).read_text())
+        self.assertEqual(manifest['runtime']['library_path'],'C:\\windows\\system32\\wineopenxr.dll')
+        openvr=found[notproton.PLUGIN+'_OPENVR']
+        self.assertEqual(values(openvr,'depends'),[notproton.PLUGIN])
+        self.assertEqual(values(openvr,'env'),['VR_OVERRIDE=Z:'+str(out/'openvr').replace('/','\\')])
+        for record in found.values():
+            self.assertEqual(values(record,'tools'),['notproton-26.3','notproton-fex-rosetta*'])
+        inventory=json.loads((out/'threshold-notproton.json').read_text())
+        self.assertIn('stage/openxr_loader.dll',inventory['file_hashes'])
+
+    def test_rejects_existing_output_missing_inputs_and_bad_ids(self):
+        self.output.mkdir(parents=True)
+        with self.assertRaises(ValueError):self.prepare()
+        self.output.rmdir()
+        with self.assertRaises(ValueError):self.prepare(build='26.3+other')
+        with self.assertRaises(ValueError):self.prepare(tools=['notproton-*-fex'])
+        (Path(self.artifacts['dxmt/windows-x86_64'])/'x86_64-windows/d3d11.dll').unlink()
+        with self.assertRaises(ValueError):self.prepare()
+        self.assertFalse(self.output.exists())
+        self.assertEqual([p for p in self.output.parent.iterdir() if p.name.startswith('.notproton-')],[])
+
+    def test_dll_without_builtin_mark_is_refused_before_publishing(self):
+        self.write(Path(self.artifacts['dxmt/windows-x86_64']),'x86_64-windows/d3d11.dll',b'MZ'+b'\0'*78)
+        with self.assertRaisesRegex(ValueError,'Wine builtin'):self.prepare()
+        self.assertFalse(self.output.exists())
+
+    def test_install_replaces_only_its_own_descriptors(self):
+        out=self.prepare();support=self.root/'support'
+        foreign=self.write(support,'plugins/'+notproton.CONF_NAME,b'[NOTPROTON_MINE]\nlabel = Mine\n')
+        with self.assertRaises(ValueError):notproton.install(out,support)
+        self.assertEqual(foreign.read_bytes(),b'[NOTPROTON_MINE]\nlabel = Mine\n')
+        foreign.unlink()
+        installed=notproton.install(out,support)
+        self.assertEqual(len(installed),2)
+        notproton.install(out,support)  # rerunning replaces what it wrote
+        self.assertEqual((support/'variants'/notproton.CONF_NAME).read_text(),(out/'notproton/variants'/notproton.CONF_NAME).read_text())
+
+    def test_descriptor_values_cannot_break_the_grammar(self):
+        with self.assertRaises(ValueError):notproton.render([('NOTPROTON_X',[('label','a\tb')])])
+        with self.assertRaises(ValueError):notproton.render([('NOTPROTON_X',[('label','')])])
+
+    @unittest.skipUnless(os.environ.get('NOTPROTON_SOURCE'),'set NOTPROTON_SOURCE to a NotProton checkout')
+    def test_notproton_reads_every_record_without_refusal(self):
+        script=Path(os.environ['NOTPROTON_SOURCE'])/'dylib/feats/compat_run.sh'
+        out=self.prepare()
+        # NotProton's launch-side reader, taken from its script as its own confcheck does.
+        shell=('fn=$(sed -n "/^np_conf_normalise() (/,/^)$/p" "$1"); eval "$fn"; '
+               'np_conf_normalise "$2/plugins" plugins plugin; np_conf_normalise "$2/variants" variants variant')
+        result=subprocess.run(['sh','-c',shell,'sh',str(script),str(out/'notproton')],capture_output=True,text=True,check=True)
+        lines=(result.stdout+result.stderr).splitlines()
+        self.assertEqual([l for l in lines if l.startswith('!')],[])
+        ids={l.split('\t')[0] for l in lines}
+        self.assertTrue({notproton.PLUGIN,notproton.PLUGIN+'_OPENVR',notproton.BRIDGE_VARIANT,notproton.DXMT_VARIANT}<=ids)
+
+if __name__=='__main__':
+    unittest.main()

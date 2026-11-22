@@ -55,7 +55,9 @@ def relocate_native(root):
             if Path(dependency).name=='ntdll.so' and path==binary:
                 target='@rpath/ntdll.so'  # supplied by the selected Wine runtime
             elif Path(dependency).name=='libopenxr_loader.dylib' and path==binary:
-                target='@loader_path/../lib/libopenxr_loader.dylib'
+                # Found through the rpaths below: ../lib in this archive, or beside the module
+                # once it is laid into a runner's lib/wine/x86_64-unix (NotProton variants).
+                target='@rpath/libopenxr_loader.dylib'
             else:raise ValueError('Unexpected native dependency: '+dependency)
             subprocess.run(['install_name_tool','-change',dependency,target,str(path)],check=True)
         commands=subprocess.check_output(['otool','-l',str(path)],text=True).splitlines()
@@ -67,6 +69,7 @@ def relocate_native(root):
             # Supported composed layout: <wine>/bridge/x86_64-unix; no Wine binary is bundled.
             subprocess.run(['install_name_tool','-add_rpath','@loader_path/../../lib/wine/x86_64-unix',str(path)],check=True)
             subprocess.run(['install_name_tool','-add_rpath','@loader_path',str(path)],check=True)
+            subprocess.run(['install_name_tool','-add_rpath','@loader_path/../lib',str(path)],check=True)
         subprocess.run(['install_name_tool','-id','@rpath/'+path.name,str(path)],check=True)
         subprocess.run(['codesign','--force','--sign','-',str(path)],check=True)
         subprocess.run(['codesign','--verify',str(path)],check=True)

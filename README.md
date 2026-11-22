@@ -34,6 +34,8 @@ export MWXR_IN_PROCESS_PREFIX="$HOME/Library/Application Support/ThresholdXR/Win
 
 Install and sign into Steam normally, then install an owned game. The helpers do not supply Steam or a Wine distribution. They clear the native Steam redirect and library-injection environment variables. Wine/client compatibility depends on the supplied build.
 
+To run games from the macOS Steam client instead, see [NotProton](docs/notproton.md): NotProton owns Steam and CrossOver, and the bridge is added as runner variants and a plugin.
+
 See [release CI](docs/releases.md) for paired binary builds and [managed profiles](docs/managed-profiles.md) for the separate public/private installation contract. No tagged release is required to run the source checks.
 
 ## Build and launch
@@ -49,7 +51,7 @@ ctest --test-dir build --output-on-failure
 
 ## Scope
 
-Included: DXMT graphics sharing, the in-process OpenXR adaptation, optional Vulkan adaptation, xrizer launch support, Windows Steam setup helpers and diagnostic probes.
+Included: DXMT graphics sharing, the in-process OpenXR adaptation, optional Vulkan adaptation, xrizer launch support, a [UEVR](docs/uevr.md) injector, Windows Steam and NotProton setup helpers and diagnostic probes.
 
 Deferred: macOS Steam client patching and UI integration, lsteamclient and the Steam stand-in, D3DMetal allocation interposition, the SteamVR driver, and experimental depth-layer submission. No Steam/client binaries, Steamworks SDK, Wine distribution, game content or private performance logs are included. OpenVR's separately licensed public header is used only by a diagnostic probe.
 
