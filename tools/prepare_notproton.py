@@ -62,12 +62,16 @@ def variant_records(root,build,dxmt_removes=()):
             *[('remove',path) for path in dxmt_removes]]),
     ]
 
-def plugin_records(root,runtime_json,tools):
+def plugin_records(root,runtime_json,tools,variants_field=False):
     scope=[('tools',tool) for tool in tools]
+    # Released NotProton refuses a record with a field it does not know, so the plugin
+    # names its variants only when asked; otherwise its description asks for them.
+    needs=[('variants',BRIDGE_VARIANT),('variants',DXMT_VARIANT)] if variants_field else []
+    picks='' if variants_field else ' Also pick the Threshold XR bridge and DXMT runner variants.'
     return [
         (PLUGIN,[('label','OpenXR (Threshold XR)'),
-            ('description','Routes the game\'s OpenXR calls to the native runtime. Also pick the Threshold XR bridge and DXMT runner variants, and DXMT graphics.'),
-            ('section','dev'),('requires',root/'stage'/MANIFEST_NAME),('stage',root/'stage'),
+            ('description','Routes the game\'s OpenXR calls to the native runtime.'+picks+' Use DXMT graphics.'),
+            ('section','dev'),*needs,('requires',root/'stage'/MANIFEST_NAME),('stage',root/'stage'),
             ('env','XR_RUNTIME_JSON=C:\\windows\\system32\\'+MANIFEST_NAME),
             ('env','MWXR_NATIVE_RUNTIME_JSON='+str(runtime_json)),
             ('description_on','Start the native OpenXR runtime before the game.'),*scope]),
@@ -127,7 +131,8 @@ def relocate_for_runner(binary,loader):
         subprocess.run(['install_name_tool','-id','@rpath/libopenxr_loader.dylib',str(loader)],check=True)
         subprocess.run(['codesign','--force','--sign','-',str(loader)],check=True)
 
-def prepare(stack_path,bridge,windows_loader,output,build=DEFAULT_BUILD,tools=DEFAULT_TOOLS,native_loader=None):
+def prepare(stack_path,bridge,windows_loader,output,build=DEFAULT_BUILD,tools=DEFAULT_TOOLS,native_loader=None,
+            variants_field=False):
     stack=read_stack(stack_path)
     bridge,windows_loader,output=(Path(p).expanduser().resolve() for p in (bridge,windows_loader,output))
     if not BUILD_ID.fullmatch(build) or '+' in build or '@' in build:raise ValueError('Invalid CrossOver build id')
@@ -172,7 +177,7 @@ def prepare(stack_path,bridge,windows_loader,output,build=DEFAULT_BUILD,tools=DE
         (stage/'notproton/variants').mkdir(parents=True)
         (stage/'notproton/plugins').mkdir(parents=True)
         (stage/'notproton/variants'/CONF_NAME).write_text(render(variant_records(output,build,dxmt_removes)))
-        (stage/'notproton/plugins'/CONF_NAME).write_text(render(plugin_records(output,runtime_json,tools)))
+        (stage/'notproton/plugins'/CONF_NAME).write_text(render(plugin_records(output,runtime_json,tools,variants_field)))
         hashes={str(path.relative_to(stage)):hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in sorted(stage.rglob('*')) if path.is_file()}
         (stage/'threshold-notproton.json').write_text(json.dumps({'schema':'threshold-xr/notproton-1',
@@ -209,12 +214,14 @@ if __name__=='__main__':
     parser.add_argument('--native-loader',type=Path,help='x86_64 libopenxr_loader.dylib, when the bridge input has no lib/ copy')
     parser.add_argument('--crossover-build',default=DEFAULT_BUILD,help='runner build the bridge was compiled for (default %(default)s)')
     parser.add_argument('--tool',action='append',help='NotProton tool the plugin is offered for; repeatable (default notproton-26.3)')
+    parser.add_argument('--variants-field',action='store_true',
+                        help='name the variants in the plugin; needs a NotProton with plugin "variants" support')
     parser.add_argument('--install',action='store_true',help='also copy the descriptors into NotProton\'s folders')
     parser.add_argument('--notproton-support',type=Path,default=Path.home()/'Library/Application Support/notproton')
     args=parser.parse_args()
     try:
         result=prepare(args.stack,args.bridge_build,args.windows_loader,args.output,args.crossover_build,
-                       args.tool or DEFAULT_TOOLS,args.native_loader)
+                       args.tool or DEFAULT_TOOLS,args.native_loader,args.variants_field)
         print(result)
         if args.install:
             for path in install(result,args.notproton_support):print(path)

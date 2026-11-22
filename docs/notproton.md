@@ -41,13 +41,14 @@ In Steam, open the game's **Properties → Compatibility**, choose the NotProton
 2. Choose DXMT as the graphics backend.
 3. Turn on **OpenXR (Threshold XR)**, and **OpenVR through xrizer** for an OpenVR game.
 
-Start the native runtime (for example the Monado service) before launching. NotProton cannot yet tie a plugin to a variant. If you turn on the plugin without choosing the variant, the game starts with no OpenXR runtime.
+Start the native runtime (for example the Monado service) before launching. Released NotProton cannot tie a plugin to a variant. If you turn on the plugin without choosing the variants, the game starts with no OpenXR runtime.
+
+A NotProton with plugin `variants` support (a proposed change, not yet upstream) adds the variants itself when the plugin is on, and flags a conflicting hand-picked variant in the panel. For that NotProton, prepare with `--variants-field`; step 1 is then unnecessary. Released NotProton refuses a plugin record with that field, so leave it off otherwise.
 
 ## Limitations
 
 - **32-bit games.** `winemetal.so` serves both architectures' `winemetal.dll`, so the DXMT variant never leaves CrossOver's 32-bit DXMT beside it. With a `dxmt/windows-i386` artifact in the stack, its DLLs replace CrossOver's. Without one, the variant removes CrossOver's 32-bit DXMT DLLs, and 32-bit programs, such as launchers, use Wine's own D3D11. The bridge itself is 64-bit only: a 32-bit VR game has no OpenXR runtime.
 - **UEVR.** NotProton cannot start a companion process yet, so UEVR is injected from outside the game; see [UEVR](uevr.md#with-notproton).
 - **D3D11 only for now.** The Vulkan/KosmicKrisp path needs Wine changes that expose native Metal objects. Those would replace files Wine ships, so they would need a build-pinned variant of their own; they are not included yet.
-- **No OpenVR path registry.** The standalone OpenVR launcher also writes `openvrpaths.vrpath` into the prefix. A plugin cannot write that file, so the NotProton path relies on `VR_OVERRIDE` alone. This is untested.
-- **No host OpenVR path file.** NotProton's Steam helper keeps Proton's OpenVR setup. If `~/.config/openvr/openvrpaths.vrpath` (or `VR_PATHREG_OVERRIDE`'s file) exists on the Mac, the helper takes `VR_OVERRIDE` to be a host runtime. It then clears it and points the prefix at `C:\vrclient`, so xrizer is not loaded. With no such file, the helper deletes the prefix's path file and leaves `VR_OVERRIDE` alone.
+- **OpenVR through xrizer does not work under NotProton yet.** Valve's OpenVR loader uses `VR_OVERRIDE` only when the prefix has an `openvrpaths.vrpath`. NotProton's Steam helper keeps Proton's OpenVR setup, which breaks this either way. With no host path file (`~/.config/openvr/openvrpaths.vrpath`, or `VR_PATHREG_OVERRIDE`'s), it deletes the prefix's file at every launch, so the loader reports no runtime. With one, it clears `VR_OVERRIDE` and points the prefix at `C:\vrclient`. Checked with NotProton 1.2.7's `steam.exe` and Google Earth VR's `openvr_api.dll`. A plugin cannot work around it; NotProton's helper needs to keep a Windows-side `VR_OVERRIDE` and write a path file for it.
 - **Not yet validated** with a real Steam launch or headset. Only the generated descriptors have been checked, with NotProton's launch-side reader.

@@ -120,6 +120,17 @@ class NotProton(unittest.TestCase):
         out=self.prepare(native_loader=loader)
         self.assertEqual((out/'variants/bridge/x86_64-unix/libopenxr_loader.dylib').read_bytes(),b'loader')
 
+    def test_plugin_names_its_variants_only_when_asked(self):
+        out=self.prepare()
+        main=records((out/'notproton/plugins'/notproton.CONF_NAME).read_text())[notproton.PLUGIN]
+        self.assertEqual(values(main,'variants'),[])
+        self.assertIn('Also pick',values(main,'description')[0])
+        import shutil;shutil.rmtree(out)
+        out=self.prepare(variants_field=True)
+        main=records((out/'notproton/plugins'/notproton.CONF_NAME).read_text())[notproton.PLUGIN]
+        self.assertEqual(values(main,'variants'),[notproton.BRIDGE_VARIANT,notproton.DXMT_VARIANT])
+        self.assertNotIn('Also pick',values(main,'description')[0])
+
     def test_install_replaces_only_its_own_descriptors(self):
         out=self.prepare();support=self.root/'support'
         foreign=self.write(support,'plugins/'+notproton.CONF_NAME,b'[NOTPROTON_MINE]\nlabel = Mine\n')
@@ -138,7 +149,8 @@ class NotProton(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('NOTPROTON_SOURCE'),'set NOTPROTON_SOURCE to a NotProton checkout')
     def test_notproton_reads_every_record_without_refusal(self):
         script=Path(os.environ['NOTPROTON_SOURCE'])/'dylib/feats/compat_run.sh'
-        out=self.prepare()
+        # A NotProton with plugin variants reads the field; set NOTPROTON_VARIANTS_FIELD=1 for one.
+        out=self.prepare(variants_field=os.environ.get('NOTPROTON_VARIANTS_FIELD')=='1')
         # NotProton's launch-side reader, taken from its script as its own confcheck does.
         shell=('fn=$(sed -n "/^np_conf_normalise() (/,/^)$/p" "$1"); eval "$fn"; '
                'np_conf_normalise "$2/plugins" plugins plugin; np_conf_normalise "$2/variants" variants variant')
