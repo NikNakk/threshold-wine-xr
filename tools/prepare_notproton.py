@@ -34,6 +34,8 @@ DXMT_DLLS=('d3d10core.dll','d3d11.dll','dxgi.dll','winemetal.dll')
 VULKAN_WINE_FILES=('x86_64-unix/win32u.so','x86_64-unix/winemac.so','x86_64-unix/opengl32.so',
                    'x86_64-unix/winevulkan.so','x86_64-windows/winevulkan.dll','i386-windows/winevulkan.dll')
 KK_ICD='kosmickrisp_x86_64.json'
+# Mesa's Windows OpenGL over Zink (Vulkan, so KosmicKrisp), staged into the prefix.
+ZINK_DLLS=('opengl32.dll','libgallium_wgl.dll','libwinpthread-1.dll')
 BUILD_ID=re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 TOOL_NAME=re.compile(r'[A-Za-z0-9._-]+\*?\Z')
 MACHO_MAGIC={b'\xcf\xfa\xed\xfe',b'\xca\xfe\xba\xbe'}
@@ -69,6 +71,17 @@ def variant_records(root,build,dxmt_removes=(),vulkan=False):
             *[('remove',path) for path in dxmt_removes]]),
         *([(VULKAN_VARIANT,[('label','Threshold XR Vulkan'),('variant','Vulkan for OpenXR'),
             ('src',root/'variants/vulkan'),('dst','lib/wine'),('build',build)])] if vulkan else []),
+    ]
+
+def opengl_records(root,scope):
+    # OpenGL games: Mesa's opengl32.dll renders through Zink on the Vulkan stack above, and
+    # an OpenVR layer (xrizer) exports its textures to the D3D11 session. OpenGL images are
+    # bottom-up, so KosmicKrisp reverses the runtime's vertical profile.
+    return [
+        (PLUGIN+'_OPENGL',[('label','OpenGL through Zink'),
+            ('description','For an OpenGL game: Mesa renders it through Zink on KosmicKrisp, so its frames reach the runtime without a CPU copy. Needs the DXMT variant too.'),
+            ('depends',PLUGIN+'_VULKAN'),('requires',root/'opengl'/ZINK_DLLS[0]),('stage',root/'opengl'),
+            ('overrides','opengl32=n,b'),('env','GALLIUM_DRIVER=zink'),('env','KK_IMPLICIT_RUNTIME_FLIP=1'),*scope]),
     ]
 
 def vulkan_records(root,scope,variants_field=False):
@@ -120,7 +133,7 @@ def foveation_records(scope):
             ('choice','gaussian-floor = Gaussian with floor'),('choice','gaussian-core = Core plus Gaussian'),*scope]),
     ]
 
-def plugin_records(root,runtime_json,tools,variants_field=False,foveation=False,vulkan=False):
+def plugin_records(root,runtime_json,tools,variants_field=False,foveation=False,vulkan=False,opengl=False):
     scope=[('tools',tool) for tool in tools]
     # Released NotProton refuses a record with a field it does not know, so the plugin
     # names its variants only when asked; otherwise its description asks for them.
@@ -152,6 +165,7 @@ def plugin_records(root,runtime_json,tools,variants_field=False,foveation=False,
             *[('choice',f'{n} = {n}%') for n in (50,75,100,125,150)],*scope]),
         *(foveation_records(scope) if foveation else []),
         *(vulkan_records(root,scope,variants_field) if vulkan else []),
+        *(opengl_records(root,scope) if opengl else []),
     ]
 
 def copy(source,target):
@@ -264,10 +278,12 @@ def has_foveation(winemetal):
     return b'DXMT_STAY_WARPED' in Path(winemetal).read_bytes()
 
 def prepare(stack_path,bridge,windows_loader,output,build=DEFAULT_BUILD,tools=DEFAULT_TOOLS,native_loader=None,
-            variants_field=False,vulkan_wine=None,kosmickrisp=None):
+            variants_field=False,vulkan_wine=None,kosmickrisp=None,zink=None):
     stack=read_stack(stack_path)
     if (vulkan_wine is None)!=(kosmickrisp is None):raise ValueError('Vulkan needs both the Wine build and KosmicKrisp')
     vulkan=vulkan_wine is not None
+    if zink is not None and not vulkan:raise ValueError('OpenGL through Zink needs the Vulkan stack')
+    opengl=zink is not None
     bridge,windows_loader,output=(Path(p).expanduser().resolve() for p in (bridge,windows_loader,output))
     if not BUILD_ID.fullmatch(build) or '+' in build or '@' in build:raise ValueError('Invalid CrossOver build id')
     tools=tuple(tools)
@@ -309,6 +325,8 @@ def prepare(stack_path,bridge,windows_loader,output,build=DEFAULT_BUILD,tools=DE
                 copy(Path(vulkan_wine).expanduser()/name,stage/'variants/vulkan'/name)
                 if name.endswith('.so') and is_macho(stage/'variants/vulkan'/name):runner_module(stage/'variants/vulkan'/name)
             stage_kosmickrisp(kosmickrisp,stage/'kosmickrisp')
+        if opengl:
+            for name in ZINK_DLLS:copy(Path(zink).expanduser()/name,stage/'opengl'/name)
         for dll in sorted((stage/'variants').glob('*/*-windows/*.dll')):require_builtin(dll)
         # xrizer loads openxr_loader.dll by name, so it goes in system32 beside the manifest.
         copy(windows_loader,stage/'stage/openxr_loader.dll')
@@ -319,13 +337,13 @@ def prepare(stack_path,bridge,windows_loader,output,build=DEFAULT_BUILD,tools=DE
         (stage/'notproton/variants').mkdir(parents=True)
         (stage/'notproton/plugins').mkdir(parents=True)
         (stage/'notproton/variants'/CONF_NAME).write_text(render(variant_records(output,build,dxmt_removes,vulkan)))
-        (stage/'notproton/plugins'/CONF_NAME).write_text(render(plugin_records(output,runtime_json,tools,variants_field,foveation,vulkan)))
+        (stage/'notproton/plugins'/CONF_NAME).write_text(render(plugin_records(output,runtime_json,tools,variants_field,foveation,vulkan,opengl)))
         hashes={str(path.relative_to(stage)):hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in sorted(stage.rglob('*')) if path.is_file()}
         (stage/'threshold-notproton.json').write_text(json.dumps({'schema':'threshold-xr/notproton-1',
             'stack':stack['id'],'crossover_build':build,'tools':list(tools),
             'dxmt_i386':'removed' if dxmt_removes else 'replaced',
-            'dxmt_foveation':foveation,'dxmt_libraries':dxmt_libraries,'vulkan':vulkan,
+            'dxmt_foveation':foveation,'dxmt_libraries':dxmt_libraries,'vulkan':vulkan,'opengl':opengl,
             'native_runtime_json':str(runtime_json),'file_hashes':hashes},indent=2)+'\n')
         stage.rename(output)
     finally:
@@ -362,13 +380,14 @@ if __name__=='__main__':
     parser.add_argument('--vulkan-wine',type=Path,
                         help='Wine build with Metal objects in winevulkan: '+', '.join(VULKAN_WINE_FILES))
     parser.add_argument('--kosmickrisp',type=Path,help='KosmicKrisp x86_64: lib/libvulkan.1.dylib and icd/'+KK_ICD)
+    parser.add_argument('--zink',type=Path,help='Windows Mesa with Zink: '+', '.join(ZINK_DLLS))
     parser.add_argument('--install',action='store_true',help='also copy the descriptors into NotProton\'s folders')
     parser.add_argument('--notproton-support',type=Path,default=Path.home()/'Library/Application Support/notproton')
     args=parser.parse_args()
     try:
         result=prepare(args.stack,args.bridge_build,args.windows_loader,args.output,args.crossover_build,
                        args.tool or DEFAULT_TOOLS,args.native_loader,args.variants_field,
-                       args.vulkan_wine,args.kosmickrisp)
+                       args.vulkan_wine,args.kosmickrisp,args.zink)
         print(result)
         if args.install:
             for path in install(result,args.notproton_support):print(path)

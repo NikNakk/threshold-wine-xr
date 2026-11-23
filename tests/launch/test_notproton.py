@@ -154,6 +154,26 @@ class NotProton(unittest.TestCase):
         self.assertEqual(env['VK_DRIVER_FILES'],str(out/'kosmickrisp/icd'/notproton.KK_ICD))
         self.assertEqual(values(row,'depends'),[notproton.PLUGIN])
 
+    def test_opengl_row_stages_zink_under_the_vulkan_row(self):
+        wine=self.root/'vulkan-wine'
+        for name in notproton.VULKAN_WINE_FILES:
+            self.write(wine,name,self.builtin if name.endswith('.dll') else b'fixture')
+        kk=self.root/'kk'
+        driver=self.write(self.root/'kk-build','libvulkan_kosmickrisp.dylib')
+        self.write(kk,'lib/libvulkan.1.dylib')
+        self.write(kk,'icd/'+notproton.KK_ICD,json.dumps({'ICD':{'library_path':str(driver)}}).encode())
+        zink=self.root/'zink'
+        for name in notproton.ZINK_DLLS:self.write(zink,name)
+        with self.assertRaises(ValueError):self.prepare(zink=zink)
+        out=self.prepare(vulkan_wine=wine,kosmickrisp=kk,zink=zink)
+        for name in notproton.ZINK_DLLS:self.assertTrue((out/'opengl'/name).is_file(),name)
+        row=records((out/'notproton/plugins'/notproton.CONF_NAME).read_text())[notproton.PLUGIN+'_OPENGL']
+        self.assertEqual(values(row,'depends'),[notproton.PLUGIN+'_VULKAN'])
+        self.assertEqual(values(row,'stage'),[str(out/'opengl')])
+        self.assertEqual(values(row,'overrides'),['opengl32=n,b'])
+        env=dict(v.split('=',1) for v in values(row,'env'))
+        self.assertEqual((env['GALLIUM_DRIVER'],env['KK_IMPLICIT_RUNTIME_FLIP']),('zink','1'))
+
     def test_rejects_existing_output_missing_inputs_and_bad_ids(self):
         self.output.mkdir(parents=True)
         with self.assertRaises(ValueError):self.prepare()

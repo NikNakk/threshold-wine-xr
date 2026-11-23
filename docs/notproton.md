@@ -56,6 +56,12 @@ A Vulkan game's images reach the runtime through KosmicKrisp, which can export M
 
 For a Vulkan game pick the Vulkan variant with the bridge variant, and turn on the OpenXR row and **Vulkan through KosmicKrisp**. An OpenVR game through xrizer also needs the DXMT variant and DXMT graphics: xrizer opens a short-lived D3D11 session before the game's first Vulkan frame, and only our DXMT can serve it. A native OpenXR Vulkan game needs neither. The Wine files come from `~/Code/wine-crossover/sources/wine-vulkan-variant` (branch `vulkan-metal-objects-26.3`), configured like the WoW64 build with CrossOver's library names (`libMoltenVK.dylib`, `libfreetype.dylib`) and stripped.
 
+## OpenGL games
+
+Wine's own OpenGL goes through Apple's CGL (OpenGL 4.1 at most) and cannot hand a frame to Metal. Prepare with `--zink` (a folder holding Mesa's Windows `opengl32.dll`, `libgallium_wgl.dll` and `libwinpthread-1.dll`, built with Zink and `wglExportMetalTextureMWXR`) to add an **OpenGL through Zink** row under the Vulkan row. It stages those files into the prefix's `system32`, loads them with `opengl32=n,b`, and sets `GALLIUM_DRIVER=zink`, so the game's OpenGL renders through Zink on KosmicKrisp. For an OpenVR game, xrizer exports each eye texture to DXMT and copies it into a D3D11 session, so pick the bridge, DXMT and Vulkan variants and DXMT graphics, and turn on the OpenXR, OpenVR, Vulkan and OpenGL rows.
+
+With Foveated rendering on, the D3D11 session's lookup also publishes Monado's profile for the whole process (threshold-foveation 0.4), and KosmicKrisp, which sees no runtime image of its own here, foveates the game's multisampled eye targets from it. The row sets `KK_IMPLICIT_RUNTIME_FLIP=1`, as OpenGL images are bottom-up.
+
 ## Foveated rendering
 
 When the DXMT variant is a foveation build (it reads `DXMT_STAY_WARPED`), the plugin gets a **Foveated rendering** row under the OpenXR row, with **Foveation centre** (fixed straight ahead), **Foveation strength** (smaller full-rate areas, `0.25,10,22` and `0.25,7,18`, which render fewer pixels and need well-calibrated gaze) and **Foveation falloff** (the Gaussian profile shapes) under it. The row sets what [the launcher's `MWXR_FOVEATION`](build-and-run.md#optional-rendering-settings) would: Monado's angular map provider (`MWXR_FOVEATION_PROVIDER=monado-angular`) with the worn PS VR2 profile `0.3,12,27`, and DXMT's stay-warped rate-map settings. `MWXR_FOVEATION` itself is read only by the launcher scripts, so it does nothing in a NotProton launch option.
