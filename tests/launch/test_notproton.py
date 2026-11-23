@@ -49,6 +49,9 @@ class NotProton(unittest.TestCase):
     def prepare(self,**options):
         return notproton.prepare(self.stack,self.bridge,self.loader,self.output,**options)
 
+    def prepare_again(self,**options):
+        return notproton.prepare(self.stack,self.bridge,self.loader,self.output.with_name('again'),**options)
+
     def test_variants_lay_bridge_and_dxmt_over_the_runner_for_one_build(self):
         out=self.prepare()
         for name in ['variants/bridge/x86_64-unix/wineopenxr.so','variants/bridge/x86_64-unix/libopenxr_loader.dylib',
@@ -173,6 +176,26 @@ class NotProton(unittest.TestCase):
         self.assertEqual(values(row,'overrides'),['opengl32=n,b'])
         env=dict(v.split('=',1) for v in values(row,'env'))
         self.assertEqual((env['GALLIUM_DRIVER'],env['KK_IMPLICIT_RUNTIME_FLIP']),('zink','1'))
+
+    def test_uevr_row_starts_the_injector_as_a_companion(self):
+        injector=self.root/'uevr-build'
+        for name in notproton.UEVR_FILES:self.write(injector,name)
+        uevr=self.root/'uevr current'
+        with self.assertRaises(ValueError):self.prepare(uevr_injector=injector,uevr_dir=uevr)
+        self.write(uevr,'UEVRBackend.dll')
+        with self.assertRaises(ValueError):self.prepare(uevr_injector=injector)
+        out=self.prepare(uevr_injector=injector,uevr_dir=uevr)
+        for name in notproton.UEVR_FILES:self.assertTrue((out/'uevr'/name).is_file(),name)
+        rows=records((out/'notproton/plugins'/notproton.CONF_NAME).read_text())
+        row=rows[notproton.PLUGIN+'_UEVR']
+        exe=out/'uevr'/notproton.UEVR_FILES[0]
+        # The output folder has a space in it, so the path is quoted.
+        self.assertEqual(values(row,'companion'),[f'"{exe}"'])
+        self.assertEqual(values(row,'requires'),[str(exe)])
+        self.assertEqual(values(row,'env'),['MWXR_UEVR_DIR='+str(uevr)])
+        self.assertEqual(values(rows['NOTPROTON_ENV_MWXR_UEVR_RUNTIME'],'depends'),[notproton.PLUGIN+'_UEVR'])
+        plain=records((self.prepare_again()/'notproton/plugins'/notproton.CONF_NAME).read_text())
+        self.assertNotIn(notproton.PLUGIN+'_UEVR',plain)
 
     def test_rejects_existing_output_missing_inputs_and_bad_ids(self):
         self.output.mkdir(parents=True)

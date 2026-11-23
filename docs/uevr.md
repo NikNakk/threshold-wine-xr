@@ -34,7 +34,9 @@ Games running UEVR commonly crash on quit: the engine's allocator frees memory U
 
 ## With NotProton
 
-NotProton cannot yet start a companion process beside a game, so the injector is run from outside the game, in its prefix. The simplest way is the game's Steam launch options:
+A NotProton with plugin companions (our `companion-processes` branch, proposed upstream for NotProtonNot/NotProton issue 318) can start the injector itself. Prepare the plugin with `--uevr-injector build-in-process/uevr --uevr-dir ~/Windows/uevr/current` (see [NotProton](notproton.md)) and switch on the game's **UEVR** row, under the OpenXR row; **UEVR runtime** picks OpenXR or OpenVR. NotProton's steam.exe starts the injector once the game is running and stops it when the game exits; its output goes to `notproton-companions.log` in the game's compatdata folder. The row does not link the prefix's `UnrealVRMod` folder to the shared profiles, so run `notproton-uevr.zsh` once for a game that has never used UEVR here.
+
+Without that, the injector is run from outside the game, in its prefix. The simplest way is the game's Steam launch options:
 
 ```text
 MWXR_UEVR=1 /path/to/threshold-wine-xr/scripts/notproton-uevr-launch.zsh %command%
