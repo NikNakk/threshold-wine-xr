@@ -7,7 +7,9 @@
 #   notproton-uevr.zsh APPID|COMPATDATA_DIR [mwxr-uevr-inject.exe options...]
 #
 # Press Play first: this refuses to start a wineserver of its own in the game's prefix.
-# MWXR_UEVR_DIR names the UEVR release folder; the other MWXR_UEVR_* settings pass through.
+# MWXR_UEVR_DIR names the UEVR release folder (default ~/Windows/uevr/current). UEVR's settings
+# are shared by every prefix: its UnrealVRMod folder links to MWXR_UEVR_PROFILES (default
+# ~/Windows/uevr/profiles). The other MWXR_UEVR_* settings pass through.
 set -euo pipefail
 repo=${0:A:h:h}
 [[ $# -ge 1 ]] || { print -u2 'usage: notproton-uevr.zsh APPID|COMPATDATA_DIR [injector options...]'; exit 2; }
@@ -44,8 +46,31 @@ cx=${support}/runners/crossover-${build}/CrossOver
 unix=${cx}/lib/wine/x86_64-unix
 [[ -x ${unix}/wine && -x ${cx}/bin/wineserver ]] || { print -u2 "No NotProton runner for CrossOver ${build} in ${support}"; exit 1; }
 [[ -f ${injector} ]] || { print -u2 "Build the injector first: scripts/build-uevr-injector.zsh"; exit 1; }
-: ${MWXR_UEVR_DIR:?the UEVR release folder holding UEVRBackend.dll}
+: ${MWXR_UEVR_DIR:=$HOME/Windows/uevr/current}
 [[ -f ${MWXR_UEVR_DIR}/UEVRBackend.dll ]] || { print -u2 "No UEVRBackend.dll in ${MWXR_UEVR_DIR}"; exit 1; }
+
+# Every Wine user's UnrealVRMod links to the shared profiles; settings already in the prefix
+# move there, and where both have a game's folder the shared one wins and the prefix's is kept.
+profiles=${MWXR_UEVR_PROFILES:-$HOME/Windows/uevr/profiles}
+mkdir -p "${profiles}"
+for user in "${WINEPREFIX}"/drive_c/users/*(N/); do
+  [[ ${user:t} == (Public|steamuser) || -L ${user} ]] && continue
+  mod=${user}/AppData/Roaming/UnrealVRMod
+  if [[ -L ${mod} ]]; then
+    [[ ${mod:A} == ${profiles:A} ]] && continue
+    rm "${mod}"
+  elif [[ -d ${mod} ]]; then
+    for game in "${mod}"/*(N/); do
+      if [[ -e ${profiles}/${game:t} ]]; then
+        mv "${game}" "${profiles}/${game:t}.prefix-$(date +%Y%m%d-%H%M%S)"
+      else
+        mv "${game}" "${profiles}/"
+      fi
+    done
+    rmdir "${mod}"
+  fi
+  mkdir -p "${mod:h}" && ln -s "${profiles}" "${mod}"
+done
 
 # Client and server must agree on msync; NotProton records what the game's launch used.
 msync=0

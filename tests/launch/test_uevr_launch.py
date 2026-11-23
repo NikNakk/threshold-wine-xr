@@ -50,7 +50,7 @@ class UevrLaunchTest(unittest.TestCase):
         server = socket.socket(socket.AF_UNIX)
         server.bind(str(path))
         try:
-            self.launch('waitforexitandrun', 'game.exe', MWXR_UEVR_DIR=str(self.base), MWXR_UEVR_SOCKET=str(path))
+            self.launch('waitforexitandrun', 'game.exe', MWXR_UEVR='1', MWXR_UEVR_SOCKET=str(path))
             self.assertEqual(self.wait_for_calls().strip(), str(self.compat))
         finally:
             server.close()
