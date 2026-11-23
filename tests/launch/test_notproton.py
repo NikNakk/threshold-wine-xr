@@ -176,6 +176,12 @@ class NotProton(unittest.TestCase):
         self.assertEqual(values(row,'overrides'),['opengl32=n,b'])
         env=dict(v.split('=',1) for v in values(row,'env'))
         self.assertEqual((env['GALLIUM_DRIVER'],env['KK_IMPLICIT_RUNTIME_FLIP']),('zink','1'))
+        self.assertEqual(env['MESA_GL_VERSION_OVERRIDE'],'3.2COMPAT')
+        self.assertEqual(env['MESA_KK_EXPERIMENTAL'],'custom_border,fdm_rate')
+        # Rows later in the file win a variable they share, and this one must follow foveation.
+        names=list(records((out/'notproton/plugins'/notproton.CONF_NAME).read_text()))
+        if notproton.PLUGIN+'_FOVEATION' in names:
+            self.assertLess(names.index(notproton.PLUGIN+'_FOVEATION'),names.index(notproton.PLUGIN+'_OPENGL'))
 
     def test_uevr_row_starts_the_injector_as_a_companion(self):
         injector=self.root/'uevr-build'

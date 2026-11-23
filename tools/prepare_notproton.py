@@ -83,7 +83,11 @@ def opengl_records(root,scope):
         (PLUGIN+'_OPENGL',[('label','OpenGL through Zink'),
             ('description','For an OpenGL game: Mesa renders it through Zink on KosmicKrisp, so its frames reach the runtime without a CPU copy. Needs the DXMT variant too.'),
             ('depends',PLUGIN+'_VULKAN'),('requires',root/'opengl'/ZINK_DLLS[0]),('stage',root/'opengl'),
-            ('overrides','opengl32=n,b'),('env','GALLIUM_DRIVER=zink'),('env','KK_IMPLICIT_RUNTIME_FLIP=1'),*scope]),
+            ('overrides','opengl32=n,b'),('env','GALLIUM_DRIVER=zink'),('env','KK_IMPLICIT_RUNTIME_FLIP=1'),
+            # Google Earth VR asks for a 3.2 compatibility context, which Zink refuses
+            # without this. Its samplers need KosmicKrisp's custom border colours; this row
+            # comes after the foveation row, so it keeps that row's fdm_rate too.
+            ('env','MESA_GL_VERSION_OVERRIDE=3.2COMPAT'),('env','MESA_KK_EXPERIMENTAL=custom_border,fdm_rate'),*scope]),
     ]
 
 def companion_value(path):
