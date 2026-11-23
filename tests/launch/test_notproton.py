@@ -192,9 +192,15 @@ class NotProton(unittest.TestCase):
         # The output folder has a space in it, so the path is quoted.
         self.assertEqual(values(row,'companion'),[f'"{exe}"'])
         self.assertEqual(values(row,'requires'),[str(exe)])
-        self.assertEqual(values(row,'env'),['MWXR_UEVR_DIR='+str(uevr)])
+        self.assertEqual(values(row,'env'),['MWXR_UEVR_DIR='+str(uevr),
+                                            'MWXR_UEVR_PROFILES='+str(Path.home()/'Windows/uevr/profiles')])
         self.assertEqual(values(rows['NOTPROTON_ENV_MWXR_UEVR_RUNTIME'],'depends'),[notproton.PLUGIN+'_UEVR'])
-        plain=records((self.prepare_again()/'notproton/plugins'/notproton.CONF_NAME).read_text())
+        shared=self.root/'shared profiles'
+        out=self.prepare_again(uevr_injector=injector,uevr_dir=uevr,uevr_profiles=shared)
+        row=records((out/'notproton/plugins'/notproton.CONF_NAME).read_text())[notproton.PLUGIN+'_UEVR']
+        self.assertIn('MWXR_UEVR_PROFILES='+str(shared),values(row,'env'))
+        plain=records((notproton.prepare(self.stack,self.bridge,self.loader,self.output.with_name('plain'))
+                       /'notproton/plugins'/notproton.CONF_NAME).read_text())
         self.assertNotIn(notproton.PLUGIN+'_UEVR',plain)
 
     def test_rejects_existing_output_missing_inputs_and_bad_ids(self):

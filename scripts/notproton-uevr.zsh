@@ -56,6 +56,8 @@ mkdir -p "${profiles}"
 for user in "${WINEPREFIX}"/drive_c/users/*(N/); do
   [[ ${user:t} == (Public|steamuser) || -L ${user} ]] && continue
   mod=${user}/AppData/Roaming/UnrealVRMod
+  # The injector's own link (MWXR_UEVR_PROFILES), which Wine stores as "UnrealVRMod?".
+  [[ -d "${mod}?" ]] && continue
   if [[ -L ${mod} ]]; then
     [[ ${mod:A} == ${profiles:A} ]] && continue
     rm "${mod}"

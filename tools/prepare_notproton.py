@@ -90,7 +90,7 @@ def companion_value(path):
     path=str(path)
     return f'"{path}"' if ' ' in path else path
 
-def uevr_records(root,uevr_dir,scope):
+def uevr_records(root,uevr_dir,profiles,scope):
     # NotProton's steam.exe starts the injector once the game is running (a plugin
     # "companion"), so no launch option is needed. It waits for the game's window itself.
     injector=root/'uevr'/UEVR_FILES[0]
@@ -98,7 +98,8 @@ def uevr_records(root,uevr_dir,scope):
         (PLUGIN+'_UEVR',[('label','UEVR'),
             ('description','For an Unreal Engine game: injects UEVR once the game\'s window is up. UEVR\'s settings live in its UnrealVRMod folder.'),
             ('depends',PLUGIN),('requires',injector),('companion',companion_value(injector)),
-            ('env','MWXR_UEVR_DIR='+str(uevr_dir)),*scope]),
+            # A prefix without UEVR settings yet gets a link to the shared ones.
+            ('env','MWXR_UEVR_DIR='+str(uevr_dir)),('env','MWXR_UEVR_PROFILES='+str(profiles)),*scope]),
         ('NOTPROTON_ENV_MWXR_UEVR_RUNTIME',[('label','UEVR runtime'),
             ('description','The API UEVR renders through. OpenVR goes through xrizer.'),
             ('type','choice'),('depends',PLUGIN+'_UEVR'),('choice','openxr = OpenXR'),('choice','openvr = OpenVR'),*scope]),
@@ -153,7 +154,8 @@ def foveation_records(scope):
             ('choice','gaussian-floor = Gaussian with floor'),('choice','gaussian-core = Core plus Gaussian'),*scope]),
     ]
 
-def plugin_records(root,runtime_json,tools,variants_field=False,foveation=False,vulkan=False,opengl=False,uevr_dir=None):
+def plugin_records(root,runtime_json,tools,variants_field=False,foveation=False,vulkan=False,opengl=False,uevr_dir=None,
+                   uevr_profiles=None):
     scope=[('tools',tool) for tool in tools]
     # Released NotProton refuses a record with a field it does not know, so the plugin
     # names its variants only when asked; otherwise its description asks for them.
@@ -186,7 +188,7 @@ def plugin_records(root,runtime_json,tools,variants_field=False,foveation=False,
         *(foveation_records(scope) if foveation else []),
         *(vulkan_records(root,scope,variants_field) if vulkan else []),
         *(opengl_records(root,scope) if opengl else []),
-        *(uevr_records(root,uevr_dir,scope) if uevr_dir is not None else []),
+        *(uevr_records(root,uevr_dir,uevr_profiles,scope) if uevr_dir is not None else []),
     ]
 
 def copy(source,target):
@@ -299,7 +301,8 @@ def has_foveation(winemetal):
     return b'DXMT_STAY_WARPED' in Path(winemetal).read_bytes()
 
 def prepare(stack_path,bridge,windows_loader,output,build=DEFAULT_BUILD,tools=DEFAULT_TOOLS,native_loader=None,
-            variants_field=False,vulkan_wine=None,kosmickrisp=None,zink=None,uevr_injector=None,uevr_dir=None):
+            variants_field=False,vulkan_wine=None,kosmickrisp=None,zink=None,uevr_injector=None,uevr_dir=None,
+            uevr_profiles=None):
     stack=read_stack(stack_path)
     if (vulkan_wine is None)!=(kosmickrisp is None):raise ValueError('Vulkan needs both the Wine build and KosmicKrisp')
     vulkan=vulkan_wine is not None
@@ -310,6 +313,8 @@ def prepare(stack_path,bridge,windows_loader,output,build=DEFAULT_BUILD,tools=DE
     if uevr_dir is not None:
         uevr_dir=Path(uevr_dir).expanduser().absolute()  # keep a 'current' link
         if not (uevr_dir/'UEVRBackend.dll').is_file():raise ValueError('No UEVRBackend.dll in '+str(uevr_dir))
+        # The folder notproton-uevr.zsh shares too.
+        uevr_profiles=Path(uevr_profiles or Path.home()/'Windows/uevr/profiles').expanduser().absolute()
     bridge,windows_loader,output=(Path(p).expanduser().resolve() for p in (bridge,windows_loader,output))
     if not BUILD_ID.fullmatch(build) or '+' in build or '@' in build:raise ValueError('Invalid CrossOver build id')
     tools=tuple(tools)
@@ -365,7 +370,7 @@ def prepare(stack_path,bridge,windows_loader,output,build=DEFAULT_BUILD,tools=DE
         (stage/'notproton/variants').mkdir(parents=True)
         (stage/'notproton/plugins').mkdir(parents=True)
         (stage/'notproton/variants'/CONF_NAME).write_text(render(variant_records(output,build,dxmt_removes,vulkan)))
-        (stage/'notproton/plugins'/CONF_NAME).write_text(render(plugin_records(output,runtime_json,tools,variants_field,foveation,vulkan,opengl,uevr_dir)))
+        (stage/'notproton/plugins'/CONF_NAME).write_text(render(plugin_records(output,runtime_json,tools,variants_field,foveation,vulkan,opengl,uevr_dir,uevr_profiles)))
         hashes={str(path.relative_to(stage)):hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in sorted(stage.rglob('*')) if path.is_file()}
         (stage/'threshold-notproton.json').write_text(json.dumps({'schema':'threshold-xr/notproton-1',
@@ -411,13 +416,14 @@ if __name__=='__main__':
     parser.add_argument('--zink',type=Path,help='Windows Mesa with Zink: '+', '.join(ZINK_DLLS))
     parser.add_argument('--uevr-injector',type=Path,help='folder with '+', '.join(UEVR_FILES)+'; needs a NotProton with plugin companions')
     parser.add_argument('--uevr-dir',type=Path,help='UEVR release folder (with UEVRBackend.dll) the injector uses')
+    parser.add_argument('--uevr-profiles',type=Path,help='shared UEVR settings folder (default ~/Windows/uevr/profiles)')
     parser.add_argument('--install',action='store_true',help='also copy the descriptors into NotProton\'s folders')
     parser.add_argument('--notproton-support',type=Path,default=Path.home()/'Library/Application Support/notproton')
     args=parser.parse_args()
     try:
         result=prepare(args.stack,args.bridge_build,args.windows_loader,args.output,args.crossover_build,
                        args.tool or DEFAULT_TOOLS,args.native_loader,args.variants_field,
-                       args.vulkan_wine,args.kosmickrisp,args.zink,args.uevr_injector,args.uevr_dir)
+                       args.vulkan_wine,args.kosmickrisp,args.zink,args.uevr_injector,args.uevr_dir,args.uevr_profiles)
         print(result)
         if args.install:
             for path in install(result,args.notproton_support):print(path)

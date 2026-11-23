@@ -17,6 +17,10 @@
  * absolute Unix paths, which are taken as Z: paths. Without an exe name the first Unreal
  * game process (an exe under Binaries\Win64) is chosen. The exit guard defaults to
  * mwxr-uevr-exit-guard.dll beside this program; 0 leaves it out.
+ *
+ * With MWXR_UEVR_PROFILES set, a prefix with no UnrealVRMod folder yet gets a link to that
+ * folder instead, so every prefix shares UEVR's settings. Wine keeps such a link as its own
+ * reparse point, which only Windows programs follow; an existing folder is left alone.
  */
 #define WIN32_LEAN_AND_MEAN
 #define _WIN32_WINNT 0x0600
@@ -151,8 +155,21 @@ static BOOL inject(HANDLE process, DWORD pid, const wchar_t *path)
     return TRUE;
 }
 
+static void link_profiles(const wchar_t *appdata, const wchar_t *profiles)
+{
+    wchar_t mod[MAX_PATH];
+
+    swprintf(mod, MAX_PATH, L"%ls\\UnrealVRMod", appdata);
+    if (GetFileAttributesW(mod) != INVALID_FILE_ATTRIBUTES) return;
+    CreateDirectoryW(profiles, NULL);
+    if (CreateSymbolicLinkW(mod, profiles, SYMBOLIC_LINK_FLAG_DIRECTORY))
+        say(L"linked %ls to %ls", mod, profiles);
+    else
+        say(L"could not link %ls to %ls (error %lu); its settings stay in the prefix", mod, profiles, GetLastError());
+}
+
 /* %APPDATA%\UnrealVRMod\<exe name>\config.txt: set Frontend_RequestedRuntime, keep the rest. */
-static void write_config(const wchar_t *exe, const wchar_t *runtime_dll)
+static void write_config(const wchar_t *exe, const wchar_t *runtime_dll, const wchar_t *profiles)
 {
     wchar_t appdata[MAX_PATH], dir[MAX_PATH], path[MAX_PATH], tmp[MAX_PATH], stem[MAX_PATH];
     char line[4096];
@@ -160,6 +177,7 @@ static void write_config(const wchar_t *exe, const wchar_t *runtime_dll)
     wchar_t *dot;
 
     if (FAILED(SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, 0, appdata))) return;
+    if (profiles) link_profiles(appdata, profiles);
     wcsncpy(stem, exe, MAX_PATH - 1);
     stem[MAX_PATH - 1] = 0;
     if ((dot = wcsrchr(stem, L'.'))) *dot = 0;
@@ -186,6 +204,8 @@ int wmain(int argc, wchar_t **argv)
     const wchar_t *exe = NULL, *dir = NULL, *runtime = NULL, *exit_guard = NULL, *delay_s = NULL, *timeout_s = NULL;
     wchar_t exe_env[MAX_PATH], dir_env[MAX_PATH], dir_win[MAX_PATH], runtime_env[16], guard_env[MAX_PATH];
     wchar_t guard_win[MAX_PATH], number[16], name[MAX_PATH], *slash;
+    wchar_t profiles_env[MAX_PATH], profiles_win[MAX_PATH];
+    const wchar_t *profiles;
     int delay, timeout, nullify = 0;
     const wchar_t *runtime_dll;
     wchar_t path[MAX_PATH];
@@ -214,6 +234,7 @@ int wmain(int argc, wchar_t **argv)
     timeout = timeout_s ? _wtoi(timeout_s) : 300;
     if (!nullify && GetEnvironmentVariableW(L"MWXR_UEVR_NULLIFY", number, 16) && !wcscmp(number, L"1")) nullify = 1;
     exit_guard = setting(exit_guard, L"MWXR_UEVR_EXIT_GUARD", guard_env, MAX_PATH);
+    profiles = windows_path(setting(NULL, L"MWXR_UEVR_PROFILES", profiles_env, MAX_PATH), profiles_win, MAX_PATH);
     if (!exit_guard && GetModuleFileNameW(NULL, guard_env, MAX_PATH) && (slash = wcsrchr(guard_env, L'\\'))) {
         swprintf(slash + 1, MAX_PATH - (slash + 1 - guard_env), L"mwxr-uevr-exit-guard.dll");
         if (GetFileAttributesW(guard_env) != INVALID_FILE_ATTRIBUTES) exit_guard = guard_env;
@@ -246,7 +267,7 @@ int wmain(int argc, wchar_t **argv)
     process = OpenProcess(PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION |
                           PROCESS_VM_WRITE | PROCESS_VM_READ | SYNCHRONIZE, FALSE, pid);
     if (!process) { say(L"OpenProcess(%lu) failed (error %lu)", pid, GetLastError()); return 1; }
-    write_config(exe, runtime_dll);
+    write_config(exe, runtime_dll, profiles);
     /* Before UEVR, so that its crash on quit is caught (uevr_exit_guard.c). */
     if (exit_guard) inject(process, pid, exit_guard);
     if (nullify) {
