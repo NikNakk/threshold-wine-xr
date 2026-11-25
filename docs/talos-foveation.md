@@ -122,9 +122,19 @@ Monado's own `Image maps gaze` line appears every five seconds whenever image ma
 
 ## Testing without the headset
 
-The menu's courtyard (water included) can be run with Monado's simulated headset in a desktop window, which needs no one in the headset. Change the service's launch agent (`~/Library/LaunchAgents/org.freedesktop.monado.service.plist`, after keeping a copy) to add `SIMULATED_DESKTOP=1`, `SIMULATED_DISPLAY_WIDTH=4000`, `SIMULATED_DISPLAY_HEIGHT=2040`, `XRT_SIMULATED_EYE_GAZE=1` and `XRT_MACOS_EXIT_ON_DISPLAY_LOSS=0`, and remove `XRT_MACOS_REFRESH_RATE_HZ` (the desktop display cannot run at 90 Hz). Reload it with `launchctl bootout` and `bootstrap`. Talos's launch options stay as they are.
+Monado's simulated headset runs in a desktop window with no one wearing anything, so the menu's courtyard (water included) can be tested unattended. `scripts/monado-sim.zsh` switches the service to it and back:
 
-The simulated head can turn (`SIMULATED_ROTATE=1`, one turn every 25 s), tilt (`SIMULATED_ROTATE_PITCH_DEG=-35` looks down at the pool) and hold still (`SIMULATED_ROTATE_RATE=0` with `SIMULATED_ROTATE_YAW_DEG`); Monado `dab32866d`, `03da5274f` and `4bdc82e50` made these work. Talos draws the water only while the view moves, and what a mark catches depends on timing, so compare runs by eye with care. Marks can be made by creating `mark-request` in the recording folder. Restore the launch agent afterwards.
+```bash
+scripts/monado-sim.zsh on --rotate --pitch -35
+```
+
+```bash
+scripts/monado-sim.zsh off
+```
+
+The first `on` keeps a copy of the service's launch agent (`~/Library/Application Support/ThresholdXR/monado-service.real.plist`); `off` puts it back and deletes the copy, and `status` shows which is live. `on` sets a 4000x2040 display (`--size`), simulated eye gaze, no forced refresh rate (a desktop display cannot run at 90 Hz) and no exit on display loss, then reloads the service. The head turns once every 25 s with `--rotate`, tilts with `--pitch` (negative looks down; `-35` looks at the pool) and otherwise holds still facing `--yaw`. These need Monado `4bdc82e50` or later. Reloading stops a running service, so quit the game first. Talos's launch options stay as they are.
+
+Talos draws the water only while the view moves, and what a mark catches depends on timing, so compare runs by eye with care. Marks can be made by creating `mark-request` in the recording folder.
 
 Screen recording of the simulator's window needs macOS Screen Recording permission for the process taking it; the mark frames and dumps do not.
 
