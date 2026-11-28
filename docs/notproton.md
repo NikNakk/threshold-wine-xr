@@ -17,6 +17,7 @@ No registry key is written: the Khronos Windows loader reads `XR_RUNTIME_JSON` b
 
 ## Requirements
 
+- macOS with Python 3.9 or later and the Xcode command-line tools. Preparation uses `otool` and `install_name_tool` to inspect and relocate the supplied libraries.
 - NotProton with a CrossOver runner set up. The default target is CrossOver 26.3 (`26.3.0.39832`, Wine 11.0) and its Rosetta tool `notproton-26.3`. The bridge's Unix side is x86_64, so FEX tools cannot load it; Rosetta tools of FEX builds (`notproton-fex-rosetta*`) can be named with `--tool`.
 - A bridge built against the matching CrossOver Wine source, and the Threshold XR launch stack described in [managed profiles](managed-profiles.md): Monado's x86_64 client, Windows xrizer and both DXMT artifacts.
 
@@ -43,9 +44,9 @@ In Steam, open the game's **Properties → Compatibility**, choose the NotProton
 2. Choose DXMT as the graphics backend.
 3. Turn on **OpenXR (Threshold XR)**, and **OpenVR through xrizer** for an OpenVR game.
 
-Start the native runtime (for example the Monado service) before launching. The bridge's messages, and the Monado client's, go to `wineopenxr.log` in the game's compatdata folder (`steamapps/compatdata/APPID`), beside NotProton's own `notproton-run.log`. Released NotProton cannot tie a plugin to a variant. If you turn on the plugin without choosing the variants, the game starts with no OpenXR runtime.
+Start the native runtime (for example the Monado service) before launching. The bridge's messages, and the Monado client's, go to `wineopenxr.log` in the game's compatdata folder (`steamapps/compatdata/APPID`), beside NotProton's own `notproton-run.log`. On builds that require manual selection, choose the variants before turning on the OpenXR row.
 
-NotProton's `plugin-pt3` branch (not yet in a release) lets a plugin name the variants it needs, and adds them when the plugin is on. A conflicting hand-picked variant of the same group makes it skip the plugin, with a note in the panel. For that NotProton, prepare with `--variants-field`: the OpenXR row then brings the bridge and DXMT variants and the Vulkan row the Vulkan variant, so step 1 is unnecessary. Released NotProton 1.2.7 refuses a plugin record with that field, so leave it off otherwise.
+For a NotProton build that supports the plugin `variants` field, prepare with `--variants-field`. The OpenXR row selects the bridge and DXMT variants, and the Vulkan row selects the Vulkan variant. A conflicting hand-picked variant of the same group causes NotProton to skip the plugin.
 
 ## Vulkan games
 
@@ -77,8 +78,17 @@ For a Vulkan game the same row works differently. The bridge applies the angular
 ## Limitations
 
 - **32-bit games.** `winemetal.so` serves both architectures' `winemetal.dll`, so the DXMT variant never leaves CrossOver's 32-bit DXMT beside it. With a `dxmt/windows-i386` artifact in the stack, its DLLs replace CrossOver's. Without one, the variant removes CrossOver's 32-bit DXMT DLLs, and 32-bit programs, such as launchers, use Wine's own D3D11. The bridge itself is 64-bit only: a 32-bit VR game has no OpenXR runtime.
-- **UEVR.** NotProton cannot start a companion process yet, so UEVR is injected from outside the game, by a launch-option wrapper or by hand; see [UEVR](uevr.md#with-notproton).
-- **Vulkan is new and not yet run.** Only the generated descriptors have been checked. The Vulkan VR games tried so far use OpenVR, which needs the fix below first. OpenGL games would also need Mesa's Zink `opengl32.dll` staged in the prefix.
-- **OpenVR through xrizer needs a NotProton fix.** Valve's OpenVR loader uses `VR_OVERRIDE` only when the prefix has an `openvrpaths.vrpath`, and NotProton 1.2.7's Steam helper keeps Proton's OpenVR setup: with no host path file it deletes the prefix's file at every launch, and with one it clears `VR_OVERRIDE` and points the prefix at `C:\vrclient`, which NotProton prefixes lack. A proposed NotProton change (branch `openvr-windows-override`) makes the helper write the prefix's path file for a Windows `VR_OVERRIDE`, such as the plugin's, and keep it for the game.
-- **No variant dropdowns in NotProton 1.2.7.** The panel's live plugin list is answered in the Steam client, which never learns the tools a variant fits, so the Developer section shows no variant rows. Until a fix lands, put `NOTPROTON_RUNNER_VARIANT=threshold-xr-bridge+threshold-xr-dxmt` before `%command%` in the game's launch options, which is what the dropdowns would write. `plugin-pt3` includes a fix.
-- **Not yet validated** with a real Steam launch or headset. Only the generated descriptors have been checked, with NotProton's launch-side reader.
+- **UEVR.** Use the Steam launch-option wrapper or run the injector by hand. Builds with companion support can start the injector from the plugin row. See [UEVR setup](uevr.md#with-notproton).
+- **OpenVR through xrizer.** The OpenVR loader needs a runtime path file inside the prefix. The [Windows `VR_OVERRIDE` fix](https://github.com/NotProtonNot/NotProton/pull/333) makes the Steam helper write that file for the plugin's runtime and preserve the environment variable for the game.
+- **Missing variant dropdowns.** Set `NOTPROTON_RUNNER_VARIANT=threshold-xr-bridge+threshold-xr-dxmt` before `%command%` in the game's Steam launch options. Append `+threshold-xr-vulkan` for the Vulkan variant.
+
+## Tests
+
+From the bridge checkout, run the descriptor and UEVR wrapper tests.
+
+```sh
+python3 -m unittest discover -s tests/launch -p test_notproton.py -v
+python3 -m unittest discover -s tests/launch -p test_uevr_launch.py -v
+```
+
+Set `NOTPROTON_SOURCE` to a NotProton checkout to also test the generated descriptors against its launch-side parser. Set `NOTPROTON_VARIANTS_FIELD=1` when that checkout supports the plugin `variants` field.

@@ -6,6 +6,8 @@ UEVR itself is not included. Download a release from [UEVR's nightlies](https://
 
 ## Build
 
+Install the Win64 MinGW compiler (`x86_64-w64-mingw32-gcc`) and run this from the bridge checkout.
+
 ```zsh
 ./scripts/build-uevr-injector.zsh   # build-in-process/uevr/mwxr-uevr-inject.exe and mwxr-uevr-exit-guard.dll
 ```
@@ -34,7 +36,7 @@ Games running UEVR commonly crash on quit: the engine's allocator frees memory U
 
 ## With NotProton
 
-A NotProton with plugin companions (our `companion-processes` branch, proposed upstream for NotProtonNot/NotProton issue 318) can start the injector itself. Prepare the plugin with `--uevr-injector build-in-process/uevr --uevr-dir ~/Windows/uevr/current` (see [NotProton](notproton.md)) and switch on the game's **UEVR** row, under the OpenXR row; **UEVR runtime** picks OpenXR or OpenVR. NotProton's steam.exe starts the injector once the game is running and stops it when the game exits; its output goes to `notproton-companions.log` in the game's compatdata folder. The row also passes `MWXR_UEVR_PROFILES` (default `~/Windows/uevr/profiles`, `--uevr-profiles` to change it): in a prefix with no `UnrealVRMod` folder yet, the injector links it to the shared profiles. Wine keeps that link as its own reparse point, a folder named `UnrealVRMod?` that only Windows programs follow, and `notproton-uevr.zsh` leaves it alone. A prefix that already has its own `UnrealVRMod` folder keeps it; `notproton-uevr.zsh` moves those settings into the shared folder.
+A NotProton with plugin companions (see [NotProton issue #318](https://github.com/NotProtonNot/NotProton/issues/318)) can start the injector itself. Prepare the plugin with `--uevr-injector build-in-process/uevr --uevr-dir ~/Windows/uevr/current` (see [NotProton](notproton.md)) and switch on the game's **UEVR** row, under the OpenXR row; **UEVR runtime** picks OpenXR or OpenVR. NotProton's steam.exe starts the injector once the game is running and stops it when the game exits; its output goes to `notproton-companions.log` in the game's compatdata folder. The row also passes `MWXR_UEVR_PROFILES` (default `~/Windows/uevr/profiles`, `--uevr-profiles` to change it): in a prefix with no `UnrealVRMod` folder yet, the injector links it to the shared profiles. Wine keeps that link as its own reparse point, a folder named `UnrealVRMod?` that only Windows programs follow, and `notproton-uevr.zsh` leaves it alone. A prefix that already has its own `UnrealVRMod` folder keeps it; `notproton-uevr.zsh` moves those settings into the shared folder.
 
 Without that, the injector is run from outside the game, in its prefix. The simplest way is the game's Steam launch options:
 

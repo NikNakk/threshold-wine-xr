@@ -144,6 +144,6 @@ Screen recording of the simulator's window needs macOS Screen Recording permissi
 | --- | --- | --- |
 | KosmicKrisp | `integration/kk-implicit-runtime-profiles` (worktree `~/Code/alyx-native/workspace/kk-runtime-profiles`), `fa34b8b289a` plus local gradient, copy, visibility-query and native resolve changes | Built in `~/Code/threshold-wine-xr-maps/build-notproton/kk-runtime-x86_64` and staged in the local plugin composition. The previous driver is beside it with the suffix `.before-native-resolve`. |
 | Monado | `integration/foveation-image-maps`, through `4bdc82e50` (`v25.1.0-2746`) | Service in `~/.local/monado-foveation`, x86_64 client in `build-notproton/monado-image-maps-x86_64`; not pushed |
-| Session tool | `tools/session_marks.py` in this repository | Not committed |
+| Session tool | `tools/session_marks.py` in this repository | Included in the bridge repository |
 
 Everything diagnostic in KosmicKrisp does nothing unless `XRT_SESSION_RECORD_DIR` (or `KK_CAPTURE_TRIGGER_FILE`) is set and the corresponding file is present.
