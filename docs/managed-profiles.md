@@ -12,8 +12,8 @@ python3 tools/prepare_runtime.py \
   --wine-runtime '/path/to/plain-Wine' \
   --bridge-build '/path/to/threshold-wine-xr/macos-x86_64' \
   --windows-loader '/path/to/threshold-wine-xr/windows-x86_64/openxr_loader.dll' \
-  --output "$HOME/Library/Application Support/ThresholdXR/WindowsSteam/runtime-VERSION" \
-  --prefix "$HOME/Library/Application Support/ThresholdXR/WindowsSteam/prefix"
+  --output "$HOME/Library/Application Support/Threshold XR/WindowsSteam/runtime-VERSION" \
+  --prefix "$HOME/Library/Application Support/Threshold XR/WindowsSteam/prefix"
 ```
 
 When the native and Windows bridge artifacts are separate, the selected stack must include `threshold-wine-xr/windows-x86_64`; preparation takes the matching PE module from that installed artifact. A combined developer input can instead contain both `x86_64-unix/` and `x86_64-windows/` plus the public `scripts/` directory. Packaged bridge inputs include their private copy of the Khronos loader; a developer input must already be linked against stable external paths.

@@ -20,7 +20,7 @@
 set -euo pipefail
 label=org.freedesktop.monado.service
 agent=${MWXR_MONADO_AGENT:-$HOME/Library/LaunchAgents/${label}.plist}
-saved=${MWXR_MONADO_AGENT_SAVED:-$HOME/Library/Application Support/ThresholdXR/monado-service.real.plist}
+saved=${MWXR_MONADO_AGENT_SAVED:-$HOME/Library/Application Support/Threshold XR/monado-service.real.plist}
 sim_keys=(SIMULATED_DESKTOP SIMULATED_DISPLAY_WIDTH SIMULATED_DISPLAY_HEIGHT XRT_SIMULATED_EYE_GAZE
           SIMULATED_ROTATE SIMULATED_ROTATE_RATE SIMULATED_ROTATE_YAW_DEG SIMULATED_ROTATE_PITCH_DEG)
 

@@ -27,7 +27,7 @@ Download the Windows installer from [Valve](https://store.steampowered.com/about
 
 ```zsh
 export MWXR_IN_PROCESS_WINE="$HOME/Applications/Wine-XR"
-export MWXR_IN_PROCESS_PREFIX="$HOME/Library/Application Support/ThresholdXR/WindowsPrefix"
+export MWXR_IN_PROCESS_PREFIX="$HOME/Library/Application Support/Threshold XR/WindowsPrefix"
 ./scripts/install-windows-steam.zsh "$HOME/Downloads/SteamSetup.exe"
 ./scripts/run-windows-steam.zsh
 ```

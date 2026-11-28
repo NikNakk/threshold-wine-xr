@@ -132,7 +132,7 @@ scripts/monado-sim.zsh on --rotate --pitch -35
 scripts/monado-sim.zsh off
 ```
 
-The first `on` keeps a copy of the service's launch agent (`~/Library/Application Support/ThresholdXR/monado-service.real.plist`); `off` puts it back and deletes the copy, and `status` shows which is live. `on` sets a 4000x2040 display (`--size`), simulated eye gaze, no forced refresh rate (a desktop display cannot run at 90 Hz) and no exit on display loss, then reloads the service. The head turns once every 25 s with `--rotate`, tilts with `--pitch` (negative looks down; `-35` looks at the pool) and otherwise holds still facing `--yaw`. These need Monado `4bdc82e50` or later. Reloading stops a running service, so quit the game first. Talos's launch options stay as they are.
+The first `on` keeps a copy of the service's launch agent (`~/Library/Application Support/Threshold XR/monado-service.real.plist`); `off` puts it back and deletes the copy, and `status` shows which is live. `on` sets a 4000x2040 display (`--size`), simulated eye gaze, no forced refresh rate (a desktop display cannot run at 90 Hz) and no exit on display loss, then reloads the service. The head turns once every 25 s with `--rotate`, tilts with `--pitch` (negative looks down; `-35` looks at the pool) and otherwise holds still facing `--yaw`. These need Monado `4bdc82e50` or later. Reloading stops a running service, so quit the game first. Talos's launch options stay as they are.
 
 Talos draws the water only while the view moves, and what a mark catches depends on timing, so compare runs by eye with care. Marks can be made by creating `mark-request` in the recording folder.
 

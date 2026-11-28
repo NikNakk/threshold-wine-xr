@@ -52,7 +52,7 @@ Start/configure the native runtime using its own tooling. With Monado, the servi
 
 ```zsh
 export MWXR_IN_PROCESS_WINE="$HOME/Applications/Wine-XR"
-export MWXR_IN_PROCESS_PREFIX="$HOME/Library/Application Support/ThresholdXR/WindowsPrefix"
+export MWXR_IN_PROCESS_PREFIX="$HOME/Library/Application Support/Threshold XR/WindowsPrefix"
 export MWXR_NATIVE_RUNTIME_JSON="$HOME/Applications/Monado-x64/share/openxr/1/openxr_monado.json"
 ./scripts/run-in-process-openxr.zsh '/path/to/game.exe' [game arguments...]
 ```

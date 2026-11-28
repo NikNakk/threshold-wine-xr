@@ -28,7 +28,7 @@ python3 tools/prepare_notproton.py \
   --stack '/path/to/selected-launch-stack.json' \
   --bridge-build '/path/to/threshold-wine-xr/macos-x86_64' \
   --windows-loader '/path/to/threshold-wine-xr/windows-x86_64/openxr_loader.dll' \
-  --output "$HOME/Library/Application Support/ThresholdXR/NotProton/VERSION" \
+  --output "$HOME/Library/Application Support/Threshold XR/NotProton/VERSION" \
   --install
 ```
 
