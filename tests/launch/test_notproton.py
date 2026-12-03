@@ -118,6 +118,7 @@ class NotProton(unittest.TestCase):
                           env['DXMT_RATE_MAP_READ']),('monado-angular','external','1','1'))
         self.assertEqual(env['MWXR_GAZE_FOVEATION'],'0.3,12,27')
         self.assertEqual((env['KK_IMPLICIT_FDM'],env['MESA_KK_EXPERIMENTAL']),('auto','fdm_rate'))
+        self.assertEqual(env['TF_PROCESS_PROFILE_SHARE'],'threshold-xr')
         self.assertEqual(values(found['NOTPROTON_ENV_KK_IMPLICIT_SINGLE'],'depends'),[notproton.PLUGIN+'_FOVEATION'])
         strength=found['NOTPROTON_ENV_MWXR_GAZE_FOVEATION_PROFILE']
         self.assertEqual([c.split('=')[0].strip() for c in values(strength,'choice')],['0.25,10,22','0.25,7,18'])

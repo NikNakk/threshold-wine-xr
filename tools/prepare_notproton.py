@@ -138,6 +138,10 @@ def foveation_records(scope):
             # Vulkan games: Monado publishes maps and per-eye profiles on the swapchain images
             # and KosmicKrisp foveates the game's own eye targets from them.
             ('env','KK_IMPLICIT_FDM=auto'),('env','MESA_KK_EXPERIMENTAL=fdm_rate'),
+            # A game whose OpenXR session runs in a helper process (a VR mod's) renders in
+            # another: threshold-foveation (0.6 or later) shares the process profile Monado
+            # publishes in the helper with the renderer's KosmicKrisp. Unused otherwise.
+            ('env','TF_PROCESS_PROFILE_SHARE=threshold-xr'),
             ('description_on','Without eye tracking the runtime refuses it unless the centre is fixed.'),*scope]),
         ('NOTPROTON_ENV_KK_IMPLICIT_SINGLE',[('label','Single-sample eye targets'),
             ('description','Vulkan games through KosmicKrisp: also foveate eye targets without multisampling, as The Talos Principle VR renders.'),
