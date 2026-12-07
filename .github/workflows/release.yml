@@ -99,7 +99,7 @@ jobs:
           set -euo pipefail
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then tag="$GITHUB_REF_NAME"; else tag="threshold-$INPUT_VERSION"; fi
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo 'Choose a new version; release exists' >&2; exit 1; fi
-          existing=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha' 2>/dev/null || true)
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha' 2>/dev/null) || existing=''
           [[ -z "$existing" || "$existing" == "$GITHUB_SHA" ]]
           gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "Threshold Wine XR ${tag#threshold-}" --notes 'Paired Windows/macOS bridge preview for Windows Steam. Includes corresponding source, dependency pins, SHA256SUMS and threshold-release.json. Wine, DXMT, xrizer and Monado are supplied separately.'
