@@ -98,8 +98,22 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then tag="$GITHUB_REF_NAME"; else tag="threshold-$INPUT_VERSION"; fi
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo 'Choose a new version; release exists' >&2; exit 1; fi
-          existing=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha' 2>/dev/null) || existing=''
-          [[ -z "$existing" || "$existing" == "$GITHUB_SHA" ]]
+          tagged_commit() {
+            local ref type sha
+            ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.type + " " + .object.sha' 2>/dev/null) || return 0
+            read -r type sha <<< "$ref"
+            if [[ "$type" == tag ]]; then sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq '.object.sha'); fi
+            echo "$sha"
+          }
+          existing=$(tagged_commit)
+          if [[ -n "$existing" && "$existing" != "$GITHUB_SHA" ]]; then echo "Tag $tag names $existing, not $GITHUB_SHA" >&2; exit 1; fi
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+              echo "::notice::Release $tag already exists for this commit; nothing to publish."
+              exit 0
+            fi
+            echo 'Choose a new version; release exists' >&2
+            exit 1
+          fi
           gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "Threshold Wine XR ${tag#threshold-}" --notes 'Paired Windows/macOS bridge preview for Windows Steam. Includes corresponding source, dependency pins, SHA256SUMS and threshold-release.json. Wine, DXMT, xrizer and Monado are supplied separately.'
