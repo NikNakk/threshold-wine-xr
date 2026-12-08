@@ -58,6 +58,8 @@ typedef struct { XrInstance host_instance; void *required_metal_device; uint32_t
     uint32_t visibility_mask_enabled; // XR_KHR_visibility_mask, passed through natively
     uint32_t foveation_extensions, foveation_d3d11_enabled;
     void *native_get_foveation_metal;
+    void *native_lookup_foveation_extent;
+    uint32_t monado_foveation_provider;
     uint32_t gaze_foveation; // MWXR_GAZE_FOVEATION: bridge-built rate maps centred on Monado gaze
 } wine_XrInstance;
 typedef struct { XrSession host_session; wine_XrInstance *instance; void *metal_device;
@@ -67,6 +69,7 @@ typedef struct { XrSession host_session; wine_XrInstance *instance; void *metal_
 // uses an explicit graphics copy fallback (native MTLTexture objects).
 typedef struct { XrSwapchain host_swapchain; wine_XrSession *session; XrSwapchainCreateInfo info;
     void *graphics; void *copy_source, *copy_target;
+    uint32_t monado_profile_applied; // fixed implicit policy is installed once per swapchain
     void *capture_texture; // native MTLTexture being released, for MWXR_CAPTURE_DIR
 } wine_XrSwapchain;
 static inline wine_XrInstance *wine_instance_from_handle(XrInstance h) { return (wine_XrInstance *)h; }

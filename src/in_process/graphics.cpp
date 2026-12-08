@@ -5,6 +5,7 @@
 // runtime-owned Metal objects as D3D11 resources. Nothing here is specific to
 // the D3D translation layer in use.
 #include "openxr_loader.h"
+#include "bridge_log.h"
 #include "mndx_display_distortion.h"
 #include <d3d11_4.h>
 #include <dxgi1_2.h>
@@ -14,6 +15,7 @@
 #include <string.h>
 #include "graphics_interop.h"
 #include "graphics_vulkan.h"
+#include "swapchain_wait.h"
 struct SwapState { wine_XrSwapchain *wrapper; GraphicsImage *images; XrSwapchainImageMetalKHR *metal; uint32_t count;
     uint32_t *acquired, acquired_head, acquired_count; SwapState *next;
     bool waited, foveation_applied, foveation_failed, requires_foveation_apply; uint64_t foveation_map; };
@@ -78,8 +80,8 @@ static void follow_scene_size(SessionState *session, mw_gaze_foveation_params &g
         if (++session->scene_next_frames >= 30) {
             const bool one_eye = !(width == gaze.width && height == gaze.height) &&
                                  !shape_matches(width, height, gaze.width, gaze.height);
-            fprintf(stderr, "wineopenxr: gaze foveation follows the scene at %ux%u (output %ux%u%s)\n", width, height,
-                    gaze.width, gaze.height, one_eye ? ", one eye at a time" : ""); fflush(stderr);
+            mw_log("wineopenxr: gaze foveation follows the scene at %ux%u (output %ux%u%s)\n", width, height,
+                    gaze.width, gaze.height, one_eye ? ", one eye at a time" : "");
             session->scene_width = width; session->scene_height = height;
         }
     } else {
@@ -155,7 +157,7 @@ extern "C" XrResult WINAPI xrCreateSession(XrInstance instance, const XrSessionC
     state->device = binding->device; state->device->AddRef();
     HRESULT hr = mw_graphics_interop_open(state->device, native_host, &state->interop);
     if (FAILED(hr)) {
-        fprintf(stderr, "wineopenxr: ERROR no graphics interop backend for this D3D11 device hr=%#lx\n", hr); fflush(stderr);
+        mw_log("wineopenxr: ERROR no graphics interop backend for this D3D11 device hr=%#lx\n", hr);
         destroy_state(state); free(wrapper); return XR_ERROR_GRAPHICS_DEVICE_INVALID;
     }
     if (parent->foveation_d3d11_enabled && !state->interop->supports_target_foveation()) {
@@ -172,11 +174,11 @@ extern "C" XrResult WINAPI xrCreateSession(XrInstance instance, const XrSessionC
         {
             char caps[256];
             mw_graphics_format_caps(state->interop->capabilities(), caps, sizeof(caps));
-            fprintf(stderr, "wineopenxr: session backend=%s api=D3D11 sync=%s caps=%s\n", state->interop->name(),
-                    mw_graphics_sync_name(state->interop->sync()), caps); fflush(stderr);
+            mw_log("wineopenxr: session backend=%s api=D3D11 sync=%s caps=%s\n", state->interop->name(),
+                    mw_graphics_sync_name(state->interop->sync()), caps);
         }
         else {
-            fprintf(stderr, "wineopenxr: ERROR %s completion-event binding failed hr=%#lx\n", state->interop->name(), hr); fflush(stderr);
+            mw_log("wineopenxr: ERROR %s completion-event binding failed hr=%#lx\n", state->interop->name(), hr);
             struct xrDestroySession_params rollback = {(XrSession)wrapper};
             UNIX_CALL(xrDestroySession, &rollback);
             result = XR_ERROR_GRAPHICS_DEVICE_INVALID;
@@ -241,24 +243,24 @@ extern "C" XrResult WINAPI xrEnumerateSwapchainImages(XrSwapchain swapchain, uin
         if (XR_SUCCEEDED(result)) for (uint32_t i = 0; i < state->count; ++i) {
             HRESULT hr = interop->import_image(metal[i].texture, desc, &images[i]);
             if (FAILED(hr)) {
-                fprintf(stderr, "wineopenxr: ERROR %s import rejected image=%u Metal=%p hr=%#lx; no implicit copy\n",
-                        interop->name(), i, metal[i].texture, hr); fflush(stderr);
+                mw_log("wineopenxr: ERROR %s import rejected image=%u Metal=%p hr=%#lx; no implicit copy\n",
+                        interop->name(), i, metal[i].texture, hr);
                 result = XR_ERROR_RUNTIME_FAILURE; break;
             }
             zero_copy += images[i].zero_copy; iosurface += images[i].iosurface;
-            fprintf(stderr, "wineopenxr: %s image=%u Metal=%p D3D11=%p array=%u\n", images[i].zero_copy ? "zero-copy" : "COPY",
-                    i, metal[i].texture, images[i].texture, desc.ArraySize); fflush(stderr);
+            mw_log("wineopenxr: %s image=%u Metal=%p D3D11=%p array=%u\n", images[i].zero_copy ? "zero-copy" : "COPY",
+                    i, metal[i].texture, images[i].texture, desc.ArraySize);
         }
         if (XR_FAILED(result)) {
             for (uint32_t i = 0; i < state->count; ++i) interop->release_image(&images[i]);
             free(metal); free(images); free(acquired); return result;
         }
         // One summary per swapchain; release paths never log per frame.
-        fprintf(stderr, "wineopenxr: swapchain=%p backend=%s api=D3D11 images=%u %ux%u array=%u format=%u "
+        mw_log("wineopenxr: swapchain=%p backend=%s api=D3D11 images=%u %ux%u array=%u format=%u "
                 "native=MTLTexture iosurface=%u/%u sync=%s zero-copy=%s%s\n", (void *)wrapper, interop->name(),
                 state->count, desc.Width, desc.Height, desc.ArraySize, (unsigned)desc.Format, iosurface, state->count,
                 mw_graphics_sync_name(interop->sync()), zero_copy == state->count ? "yes" : "no",
-                zero_copy == state->count ? "" : " fallback=explicit-gpu-blit"); fflush(stderr);
+                zero_copy == state->count ? "" : " fallback=explicit-gpu-blit");
         state->images = images; state->metal = metal; state->acquired = acquired;
     }
     *count = state->count;
@@ -335,26 +337,20 @@ extern "C" XrResult mw_pe_cleanup_instance(wine_XrInstance *instance)
     if (active_session && active_session->instance == instance) return xrDestroySession((XrSession)active_session);
     return XR_SUCCESS;
 }
-// Acquired indices are released in FIFO order; only a copy fallback needs them.
-extern "C" XrResult WINAPI xrAcquireSwapchainImage(XrSwapchain swapchain, const XrSwapchainImageAcquireInfo *info,
-                                                   uint32_t *index)
+// Prepare implicit Monado selection before acquiring an image. A provider or
+// binding failure must not turn a successful native acquire into a failed API
+// call while leaving an image hidden in the native/bridge FIFO.
+static XrResult prepare_gaze_frame_map(XrSwapchain swapchain)
 {
-    if (wine_swapchain_from_handle(swapchain)->session->vulkan) return mw_vk_acquire(swapchain, info, index);
     auto *wrapper = wine_swapchain_from_handle(swapchain);
     auto *state = (SwapState *)wrapper->graphics;
-    struct xrAcquireSwapchainImage_params params = {swapchain, info, index};
-    NTSTATUS status = UNIX_CALL(xrAcquireSwapchainImage, &params);
-    XrResult result = call_result(status, params.result);
-    if (XR_SUCCEEDED(result) && state->acquired && state->acquired_count < state->count)
-        state->acquired[(state->acquired_head + state->acquired_count++) % state->count] = *index;
-    // Once per frame, before the application records the passes for this image.
     auto *session = (SessionState *)wrapper->session->graphics;
     const bool eye_swapchain = session->eye_swapchains[1] &&
                                (swapchain == session->eye_swapchains[0] || swapchain == session->eye_swapchains[1]);
-    if (XR_SUCCEEDED(result) && wrapper->session->instance->gaze_foveation &&
+    if (wrapper->session->instance->gaze_foveation &&
         (swapchain == session->gaze_swapchain || eye_swapchain)) {
         mw_gaze_foveation_params gaze = {session->gaze_swapchain, wrapper->info.width, wrapper->info.height,
-            {session->gaze_rects[0], session->gaze_rects[1]}, {session->gaze_fovs[0], session->gaze_fovs[1]}, 0, XR_SUCCESS};
+            {session->gaze_rects[0], session->gaze_rects[1]}, {session->gaze_fovs[0], session->gaze_fovs[1]}, 0, XR_SUCCESS, {0, 1}};
         // One swapchain per eye (UEVR's Synchronized Sequential): the engine draws one eye per
         // frame, and UEVR acquires that eye's swapchain once it has drawn it, so the next frame
         // draws the other eye. While the acquires alternate, the map is that other eye's alone;
@@ -364,12 +360,15 @@ extern "C" XrResult WINAPI xrAcquireSwapchainImage(XrSwapchain swapchain, const 
             session->alternations = eye != session->last_eye ? session->alternations + 1 : 0;
             session->last_eye = eye;
             const int mode = session->alternations >= 8 ? 1 : 0;
-            if (mode) gaze.fovs[0] = gaze.fovs[1] = session->gaze_fovs[1 - eye];
+            if (mode) {
+                gaze.fovs[0] = gaze.fovs[1] = session->gaze_fovs[1 - eye];
+                gaze.view_indices[0] = gaze.view_indices[1] = 1 - eye;
+            }
             if (mode != session->eye_mode_logged) {
                 session->eye_mode_logged = mode;
-                fprintf(stderr, "wineopenxr: gaze foveation per eye: %s\n",
+                mw_log("wineopenxr: gaze foveation per eye: %s\n",
                         mode ? "eyes alternate; each frame gets the next eye's map"
-                             : "eyes do not alternate; one map covers both eyes"); fflush(stderr);
+                             : "eyes do not alternate; one map covers both eyes");
             }
         }
         // An application that copies its own eye textures into the swapchain (OpenVR through
@@ -401,9 +400,43 @@ extern "C" XrResult WINAPI xrAcquireSwapchainImage(XrSwapchain swapchain, const 
             }
         }
         follow_scene_size(session, gaze);
-        if (!UNIX_CALL(mw_gaze_foveation, &gaze) && gaze.map != session->gaze_map &&
-            SUCCEEDED(session->interop->set_frame_rate_map((void *)gaze.map)))
-            session->gaze_map = gaze.map;
+        NTSTATUS status = UNIX_CALL(mw_gaze_foveation, &gaze);
+        if (wrapper->session->instance->monado_foveation_provider && (status || XR_FAILED(gaze.result))) {
+            session->interop->set_frame_rate_map(nullptr);
+            session->gaze_map = 0;
+            mw_log("wineopenxr: Monado map provider failed: status=%lx result=%d\n", (long)status, gaze.result);
+            return XR_FAILED(gaze.result) ? gaze.result : XR_ERROR_RUNTIME_FAILURE;
+        }
+        if (!status && gaze.map != session->gaze_map) {
+            HRESULT hr = session->interop->set_frame_rate_map((void *)gaze.map);
+            if (FAILED(hr) && wrapper->session->instance->monado_foveation_provider) return XR_ERROR_RUNTIME_FAILURE;
+            if (SUCCEEDED(hr)) session->gaze_map = gaze.map;
+        }
+    }
+    return XR_SUCCESS;
+}
+
+// Acquired indices are released in FIFO order; only a copy fallback needs them.
+extern "C" XrResult WINAPI xrAcquireSwapchainImage(XrSwapchain swapchain, const XrSwapchainImageAcquireInfo *info,
+                                                   uint32_t *index)
+{
+    if (wine_swapchain_from_handle(swapchain)->session->vulkan) return mw_vk_acquire(swapchain, info, index);
+    auto *wrapper = wine_swapchain_from_handle(swapchain);
+    auto *state = (SwapState *)wrapper->graphics;
+    const bool monado = wrapper->session->instance->monado_foveation_provider;
+    if (monado) {
+        XrResult prepared = prepare_gaze_frame_map(swapchain);
+        if (XR_FAILED(prepared)) return prepared;
+    }
+    struct xrAcquireSwapchainImage_params params = {swapchain, info, index};
+    NTSTATUS status = UNIX_CALL(xrAcquireSwapchainImage, &params);
+    XrResult result = call_result(status, params.result);
+    if (XR_SUCCEEDED(result) && state->acquired && state->acquired_count < state->count)
+        state->acquired[(state->acquired_head + state->acquired_count++) % state->count] = *index;
+    // Retain the legacy provider's ordering. Monado selection was prepared above.
+    if (XR_SUCCEEDED(result) && !monado) {
+        XrResult prepared = prepare_gaze_frame_map(swapchain);
+        if (XR_FAILED(prepared)) return prepared;
     }
     return result;
 }
@@ -421,7 +454,7 @@ extern "C" XrResult WINAPI xrReleaseSwapchainImage(XrSwapchain swapchain, const 
     HRESULT hr = state->interop->signal_completion(++session->fence_value);
     if (FAILED(hr)) {
         LeaveCriticalSection(&state->release_lock);
-        fprintf(stderr, "wineopenxr: ERROR %s producer completion signal failed hr=%#lx\n", state->interop->name(), hr); fflush(stderr);
+        mw_log("wineopenxr: ERROR %s producer completion signal failed hr=%#lx\n", state->interop->name(), hr);
         return XR_ERROR_RUNTIME_FAILURE;
     }
     if (swap->foveation_applied) {
@@ -451,12 +484,33 @@ extern "C" XrResult WINAPI xrReleaseSwapchainImage(XrSwapchain swapchain, const 
     LeaveCriticalSection(&state->release_lock);
     return result;
 }
+XrResult mw_wait_swapchain_image(XrSwapchain swapchain, const XrSwapchainImageWaitInfo *info)
+{
+    static int64_t floor_ns = -1;
+    if (floor_ns < 0) floor_ns = mw_swapchain_wait_floor_ns(getenv("MWXR_SWAPCHAIN_WAIT_MIN_MS"));
+    XrSwapchainImageWaitInfo longer;
+    const XrSwapchainImageWaitInfo *asked = info;
+    if (info && mw_swapchain_wait_timeout(info->timeout, floor_ns) != info->timeout) {
+        longer = *info;
+        longer.timeout = floor_ns;
+        asked = &longer;
+    }
+    const ULONGLONG started = GetTickCount64();
+    struct xrWaitSwapchainImage_params params = {swapchain, asked};
+    XrResult result = call_result(UNIX_CALL(xrWaitSwapchainImage, &params), params.result);
+    const int64_t took_ms = (int64_t)(GetTickCount64() - started);
+    if (asked != info && took_ms * 1000000 > info->timeout) {
+        mw_log("wineopenxr: swapchain image wait took %lld ms, past the application's %lld ms "
+                "(MWXR_SWAPCHAIN_WAIT_MIN_MS=%lld) result=%d\n", (long long)took_ms,
+                (long long)(info->timeout / 1000000), (long long)(floor_ns / 1000000), result);
+       
+    }
+    return result;
+}
 extern "C" XrResult WINAPI xrWaitSwapchainImage(XrSwapchain swapchain, const XrSwapchainImageWaitInfo *info)
 {
     if (wine_swapchain_from_handle(swapchain)->session->vulkan) return mw_vk_wait(swapchain, info);
-    struct xrWaitSwapchainImage_params params = {swapchain, info};
-    NTSTATUS status = UNIX_CALL(xrWaitSwapchainImage, &params);
-    XrResult result = call_result(status, params.result);
+    XrResult result = mw_wait_swapchain_image(swapchain, info);
     if (result == XR_SUCCESS || result == XR_SESSION_LOSS_PENDING)
         ((SwapState *)wine_swapchain_from_handle(swapchain)->graphics)->waited = true;
     return result;
@@ -538,7 +592,7 @@ extern "C" XrResult WINAPI xrEndFrame(XrSession session, const XrFrameEndInfo *i
         ++frames;
         const double seconds = double(now.QuadPart - since.QuadPart) / frequency.QuadPart;
         if (seconds >= 10.0) {
-            fprintf(stderr, "wineopenxr: %.1f frames per second\n", frames / seconds); fflush(stderr);
+            mw_log("wineopenxr: %.1f frames per second\n", frames / seconds);
             frames = 0; since = now;
         }
     }
@@ -570,7 +624,7 @@ extern "C" XrResult WINAPI xrEndFrame(XrSession session, const XrFrameEndInfo *i
         static uint32_t logged_view_count;
         if (projection.viewCount != logged_view_count) {
             logged_view_count = projection.viewCount;
-            fprintf(stderr, "wineopenxr: projection layer with %u views\n", projection.viewCount); fflush(stderr);
+            mw_log("wineopenxr: projection layer with %u views\n", projection.viewCount);
         }
         // Gaze foveation and the Vulkan bridge follow the frame's first projection layer, the
         // scene. Gaze covers one swapchain holding both eyes: side by side in one layer, or

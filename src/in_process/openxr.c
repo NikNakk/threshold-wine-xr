@@ -5,6 +5,8 @@
 #pragma makedep unix
 #endif
 #include "openxr_private.h"
+#include "bridge_log.h"
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,8 +16,42 @@ struct openxr_instance_funcs g_xr_host_instance_dispatch_table;
 static XrInstance live_instance;
 static pthread_mutex_t instance_mutex = PTHREAD_MUTEX_INITIALIZER;
 
+int mw_log_call(void *args)
+{
+    const struct mw_log_params *params = args;
+    size_t length = strlen(params->text);
+    for (const char *text = params->text; length;) {
+        ssize_t written = write(STDERR_FILENO, text, length);
+        if (written <= 0) break;
+        text += written;
+        length -= (size_t)written;
+    }
+    return 0;
+}
+
+// MWXR_LOG_FILE names a file that fd 2 is appended to from here on; see bridge_log.h.
+// A relative name is placed in the Steam game's compatdata folder when there is one, since
+// a launcher such as NotProton can name a file but not the folder each game gets.
+static void open_log_file(void)
+{
+    const char *name = getenv("MWXR_LOG_FILE"), *compat = getenv("STEAM_COMPAT_DATA_PATH");
+    if (!name || !name[0]) return;
+    char path[4096];
+    if (name[0] != '/' && compat && compat[0]) snprintf(path, sizeof(path), "%s/%s", compat, name);
+    else snprintf(path, sizeof(path), "%s", name);
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    if (fd < 0) { fprintf(stderr, "wineopenxr: cannot open MWXR_LOG_FILE %s\n", path); return; }
+    if (fd != STDERR_FILENO) { dup2(fd, STDERR_FILENO); close(fd); }
+    char stamp[32] = "";
+    time_t now = time(NULL);
+    struct tm local;
+    if (localtime_r(&now, &local)) strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &local);
+    fprintf(stderr, "=== wineopenxr log %s ===\n", stamp);
+}
+
 NTSTATUS init_openxr(void *args)
 {
+    open_log_file();
     const char *manifest = getenv("MWXR_NATIVE_RUNTIME_JSON");
     if (manifest && manifest[0] && setenv("XR_RUNTIME_JSON", manifest, 1)) return STATUS_UNSUCCESSFUL;
     fprintf(stderr, "wineopenxr: in-process native loader, pid=%d, D3D11/Vulkan to Metal, direct objects required\n", getpid());
@@ -120,7 +156,7 @@ XrResult wine_xrCreateInstance(const XrInstanceCreateInfo *info, XrInstance *ins
         pthread_mutex_unlock(&instance_mutex);
         return XR_ERROR_FEATURE_UNSUPPORTED;
     }
-    const char *native_names[16];
+    const char *native_names[20];
     uint32_t native_count = 0;
     if (wrapper->d3d11_enabled || wrapper->vulkan_enabled || wrapper->vulkan2_enabled) native_names[native_count++] = XR_KHR_METAL_ENABLE_EXTENSION_NAME;
     if (wrapper->win32_time_enabled) native_names[native_count++] = native_timespec_extension;
@@ -134,7 +170,9 @@ XrResult wine_xrCreateInstance(const XrInstanceCreateInfo *info, XrInstance *ins
     // MWXR_GAZE_FOVEATION: the application asks for nothing. The bridge enables Monado's
     // foveation state itself, only to read the runtime's private gaze centre each frame.
     const char *gaze = getenv("MWXR_GAZE_FOVEATION");
-    if (gaze && *gaze && strcmp(gaze, "0") && wrapper->d3d11_enabled && !wrapper->foveation_extensions) {
+    const int vulkan_only = !wrapper->d3d11_enabled && (wrapper->vulkan_enabled || wrapper->vulkan2_enabled);
+    if (gaze && *gaze && strcmp(gaze, "0") && (wrapper->d3d11_enabled || vulkan_only) &&
+        !wrapper->foveation_extensions) {
         wrapper->gaze_foveation = 1;
         for (uint32_t j = 0; j < ARRAY_SIZE(foveation_extensions); ++j)
             if (native_extension_present(foveation_extensions[j])) native_names[native_count++] = foveation_extensions[j];
@@ -143,6 +181,53 @@ XrResult wine_xrCreateInstance(const XrInstanceCreateInfo *info, XrInstance *ins
             while (native_count && strstr(native_names[native_count - 1], "oveation")) --native_count;
         fprintf(stderr, "wineopenxr: gaze foveation %s\n",
                 wrapper->gaze_foveation == 1 ? "requested from the runtime" : "fixed (runtime has no foveation state)");
+    }
+    const char *provider = getenv("MWXR_FOVEATION_PROVIDER");
+    int wants_provider = provider && (!strcmp(provider, "monado") || !strcmp(provider, "monado-angular"));
+    // A Vulkan application: Monado publishes its maps and per-eye profiles on the swapchain
+    // images themselves (XR_MNDX_foveation_metal v7), where the Vulkan driver in this
+    // process (KosmicKrisp, also under Zink or VKD3D) finds them. The bridge only applies
+    // the angular profile to each swapchain it creates.
+    if (wants_provider && vulkan_only) {
+        wants_provider = 0;
+        const char *fixed = getenv("MWXR_GAZE_FOVEATION_FIXED");
+        if (wrapper->foveation_extensions || wrapper->gaze_foveation != 1 ||
+            !native_extension_present(XR_MNDX_FOVEATION_METAL_EXTENSION_NAME)) {
+            fprintf(stderr, "wineopenxr: Monado image maps unavailable (application foveation, no gaze foveation or no runtime map extension); off\n");
+        } else if ((!fixed || strcmp(fixed, "1")) && !native_extension_present("XR_META_foveation_eye_tracked")) {
+            fprintf(stderr, "wineopenxr: Monado image maps need eye tracking or MWXR_GAZE_FOVEATION_FIXED=1; off\n");
+        } else {
+            native_names[native_count++] = XR_MNDX_FOVEATION_METAL_EXTENSION_NAME;
+            wrapper->monado_foveation_provider = 3;
+            fprintf(stderr, "wineopenxr: Monado image maps for the Vulkan driver\n");
+        }
+    }
+    if (wants_provider) {
+        const char *positions = getenv("DXMT_RATE_MAP_POSITION"), *reads = getenv("DXMT_RATE_MAP_READ");
+        const char *stay = getenv("DXMT_STAY_WARPED");
+        // The final imported image is excluded from mapped passes only when
+        // the read/layout integration is active. Reject incomplete settings.
+        if (!positions || strcmp(positions, "1") || !reads || strcmp(reads, "1") || !stay || strcmp(stay, "external")) {
+            fprintf(stderr, "wineopenxr: Monado provider requires DXMT_RATE_MAP_POSITION=1 DXMT_RATE_MAP_READ=1 DXMT_STAY_WARPED=external\n");
+            pthread_mutex_unlock(&instance_mutex);
+            return XR_ERROR_FEATURE_UNSUPPORTED;
+        }
+        // Preserve application-owned explicit transport; this provider is only
+        // the bridge's opt-in implicit scene map source.
+        if (wrapper->foveation_extensions || wrapper->foveation_d3d11_enabled ||
+            wrapper->gaze_foveation != 1 || !native_extension_present(XR_MNDX_FOVEATION_METAL_EXTENSION_NAME)) {
+            fprintf(stderr, "wineopenxr: Monado foveation provider unavailable (application foveation, no gaze foveation or no runtime map extension)\n");
+            pthread_mutex_unlock(&instance_mutex);
+            return XR_ERROR_FEATURE_UNSUPPORTED;
+        }
+        const char *fixed = getenv("MWXR_GAZE_FOVEATION_FIXED");
+        if ((!fixed || strcmp(fixed, "1")) && !native_extension_present("XR_META_foveation_eye_tracked")) {
+            fprintf(stderr, "wineopenxr: Monado foveation provider needs eye tracking (XR_META_foveation_eye_tracked) or MWXR_GAZE_FOVEATION_FIXED=1\n");
+            pthread_mutex_unlock(&instance_mutex);
+            return XR_ERROR_EXTENSION_NOT_PRESENT;
+        }
+        native_names[native_count++] = XR_MNDX_FOVEATION_METAL_EXTENSION_NAME;
+        wrapper->monado_foveation_provider = !strcmp(provider, "monado-angular") ? 2 : 1;
     }
     XrInstanceCreateInfo native_info = *info;
     native_info.enabledExtensionCount = native_count;
@@ -156,6 +241,18 @@ XrResult wine_xrCreateInstance(const XrInstanceCreateInfo *info, XrInstance *ins
         if (wrapper->foveation_d3d11_enabled)
             xrGetInstanceProcAddr(*instance, "xrGetFoveationMetalStateMNDX",
                                  (PFN_xrVoidFunction *)&wrapper->native_get_foveation_metal);
+        if (wrapper->monado_foveation_provider) {
+            result = xrGetInstanceProcAddr(*instance, wrapper->monado_foveation_provider == 2 ?
+                "xrLookupFoveationMetalAngularStateMNDX" : "xrLookupFoveationMetalStateForExtentMNDX",
+                                          (PFN_xrVoidFunction *)&wrapper->native_lookup_foveation_extent);
+            if (XR_FAILED(result) || !wrapper->native_lookup_foveation_extent) {
+                xrDestroyInstance(*instance);
+                *instance = XR_NULL_HANDLE;
+                live_instance = XR_NULL_HANDLE;
+                pthread_mutex_unlock(&instance_mutex);
+                return XR_ERROR_FUNCTION_UNSUPPORTED;
+            }
+        }
         if (wrapper->win32_time_enabled) {
             xrGetInstanceProcAddr(*instance, "xrConvertTimespecTimeToTimeKHR",
                                   (PFN_xrVoidFunction *)&wrapper->native_timespec_to_time);
