@@ -38,7 +38,7 @@ The variants are pinned to the build with `build =` because `wineopenxr.so` and 
 
 ## CrossOver Preview with FEX
 
-CrossOver Preview's FEX download is one runner build (`27.0.0.41303-fex`) that NotProton offers as two tools. `notproton-fex-41303` runs Wine as arm64 and emulates the game's x86_64 code with FEX. `notproton-fex-rosetta-41303` runs the same build's x86_64 Wine under Rosetta. With `--fex`, the composition serves both tools as well as the 26.3 tool:
+CrossOver Preview's FEX download is one runner build (`27.0.0.41303-fex`) that NotProton offers as two tools. `notproton-fex-41303` runs Wine as arm64 and emulates the game's x86_64 code with FEX. `notproton-fex-rosetta-41303` runs the same build's x86_64 Wine under Rosetta. With `--fex`, the composition serves both tools as well as the 26.3 tool. Pass the Preview's build and Rosetta tool as `--crossover-build` and `--tool` instead to serve only the Preview's two tools:
 
 | Piece | Rosetta tools | FEX tool |
 | --- | --- | --- |

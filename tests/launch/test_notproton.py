@@ -238,7 +238,15 @@ class NotProton(unittest.TestCase):
         (self.bridge/'aarch64-unix/wineopenxr.so').unlink()
         with self.assertRaisesRegex(ValueError,'wineopenxr.so'):self.prepare(fex=True)
         self.assertFalse(self.output.exists())
-        with self.assertRaisesRegex(ValueError,'build id'):self.prepare(fex=True,fex_build=notproton.DEFAULT_BUILD)
+        with self.assertRaisesRegex(ValueError,'build id'):self.prepare(fex=True,fex_build='not a build')
+
+    def test_preview_rosetta_and_fex_tools_share_one_build(self):
+        # Both tools of a CrossOver Preview build share one runner install, so the main tool
+        # may be the Preview's Rosetta tool; each variant names the build once.
+        self.add_fex()
+        out=self.prepare(fex=True,fex_build=notproton.DEFAULT_BUILD)
+        variants=(out/'notproton/variants/threshold-xr.conf').read_text()
+        self.assertEqual(variants.count('build = '+notproton.DEFAULT_BUILD),2)
 
     def test_fex_lays_arm64_native_halves_beside_the_emulated_pe(self):
         self.add_fex()
