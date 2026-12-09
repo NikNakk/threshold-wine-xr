@@ -3,11 +3,18 @@
 #pragma once
 #include "openxr_loader.h"
 
-enum mw_vulkan_op { MW_VK_REQUIREMENTS, MW_VK_MATCH_DEVICE, MW_VK_TEXTURE_TYPE };
+// MW_VK_INTEROP and after: Metal interop through VK_LAYER_TXR_metal_interop under an unmodified
+// Wine (src/vulkan_layer/txr_interop_v1.h), for runners whose winevulkan hides VK_EXT_metal_objects.
+enum mw_vulkan_op { MW_VK_REQUIREMENTS, MW_VK_MATCH_DEVICE, MW_VK_TEXTURE_TYPE,
+                    MW_VK_INTEROP,          // result XR_SUCCESS when the layer is active
+                    MW_VK_MATCH_UUID,       // object: deviceUUID[16] or 0; out: the matching MTLDevice
+                    MW_VK_REGISTER_TEXTURE, // object: MTLTexture; out: token
+                    MW_VK_REGISTER_EVENT,   // object: MTLSharedEvent; out: token
+                    MW_VK_UNREGISTER };     // object: an unused token
 struct mw_vulkan_native_params {
     wine_XrInstance *instance;
     XrSystemId system;
-    uint64_t object;
+    uint64_t object, out;
     uint32_t op, array_texture;
     XrResult result;
 };

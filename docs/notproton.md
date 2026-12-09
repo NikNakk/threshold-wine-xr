@@ -71,7 +71,7 @@ For a NotProton build that supports the plugin `variants` field, prepare with `-
 
 ## Vulkan games
 
-A Vulkan game's images reach the runtime through KosmicKrisp, which can export Metal objects; CrossOver's MoltenVK cannot. [Vulkan without Wine patches](vulkan-runner-independent.md) records a route that needs no rebuilt Wine modules, still a prototype. Prepare with `--vulkan-wine` and `--kosmickrisp` to add:
+A Vulkan game's images reach the runtime through KosmicKrisp, which can export Metal objects; CrossOver's MoltenVK cannot. [Vulkan without Wine patches](vulkan-runner-independent.md) records a route that needs no rebuilt Wine modules; NotProton does not install it yet. Prepare with `--vulkan-wine` and `--kosmickrisp` to add:
 
 - The **Threshold XR Vulkan** variant: `win32u.so`, `winemac.so`, `opengl32.so`, `winevulkan.so` and both `winevulkan.dll`, built together from the runner's own CrossOver source with only two changes. winevulkan exposes `VK_EXT_metal_objects` (`struct vulkan_device` grows, hence the set), and win32u loads the Vulkan library named by `MWXR_LIBVULKAN`, since CrossOver's `CX_LIBVULKAN` applies only with wined3d. They get CrossOver's search paths (`@loader_path/` and `lib64`). Like the others it is pinned to the build.
 - A copy of KosmicKrisp (the Khronos loader, the driver and a manifest naming it relatively) in the composition, and a **Vulkan through KosmicKrisp** plugin row that points `MWXR_LIBVULKAN` and `VK_DRIVER_FILES` at it.

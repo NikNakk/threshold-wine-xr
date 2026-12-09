@@ -1,6 +1,6 @@
 # Vulkan without Wine patches (investigation)
 
-The Vulkan route in [NotProton](notproton.md#vulkan-games) rebuilds six Wine modules from the runner's own CrossOver source: winevulkan exposes `VK_EXT_metal_objects`, and win32u loads KosmicKrisp through `MWXR_LIBVULKAN`. That needs the runner's source, which CrossOver Preview does not publish. This page records a route that leaves Wine unmodified, with the prototype in `prototypes/vulkan-layer`. The patched route stays as it is.
+The Vulkan route in [NotProton](notproton.md#vulkan-games) rebuilds six Wine modules from the runner's own CrossOver source: winevulkan exposes `VK_EXT_metal_objects`, and win32u loads KosmicKrisp through `MWXR_LIBVULKAN`. That needs the runner's source, which CrossOver Preview does not publish. This page records a route that leaves Wine unmodified: a Vulkan layer below Wine (`src/vulkan_layer`) that the bridge uses when it is active. The patched route stays as it is, and the bridge still uses it when the layer is absent.
 
 Measured on 2026-12-09 on an Apple M5 with stock CrossOver 26.3.0.39832 and CrossOver Preview 27.0.0.41303-fex. Everything below ran on APFS clones of NotProton's runners; the runners themselves were not changed.
 
@@ -27,15 +27,34 @@ The marker is chosen so that Wine passes it through without knowing it, and so t
 - **Images:** the last two entries of `VkImageFormatListCreateInfo::pViewFormats` are `0x54585231` (`TXR1`, not a valid `VkFormat`) and a token. The layer removes both for the call, so the driver sees the caller's own list (an empty list is valid).
 - **Semaphores:** a timeline `initialValue` of `0x545852 << 40 | token`. The layer replaces it with the shared event's current value.
 
-Both arrived intact on all three runners. The token comes from the layer when the bridge's Unix half registers the Metal object; the bridge's Windows half then creates the image or semaphore with it. Registration is by token, not by order, so concurrent swapchains on different threads do not mix. A token is single-use and is released when its object is destroyed. The layer retains each Metal object until then. The registration should also record the expected extent, format and layer count, so a stray marker fails instead of importing the wrong surface.
+Both arrived intact on all three runners. The bridge's Unix half registers each Monado texture, and the session's shared event, with the layer and receives a token; the bridge's Windows half then creates the image or semaphore with it. Registration is by token, not by order, so concurrent swapchains on different threads do not mix. A token is claimed by one Vulkan object, and the layer holds the Metal object until that object is destroyed (or until the bridge drops an unused token after a failure). Tokens are never reused. The layer refuses a texture whose size or array length differs from the image's, so a stray marker fails instead of importing the wrong surface. When the marker was the only content of the format list, the layer unlinks the list for the call, as the application's device need not support format lists.
 
 `VK_EXT_debug_utils` object names also reach the layer: a name set on a Windows image arrived on the matching host image on all three runners. Two limits make it a secondary channel. A name comes after creation, too late to choose an image's backing. And it needs the extension on the application's instance, which the bridge controls only with `XR_KHR_vulkan_enable2`. Wine passed the image handle through unchanged on 64-bit, but that is Wine's internal behaviour and nothing should depend on it.
 
-The device match the bridge makes today by exporting `MTLDevice` from the Windows side can use `VkPhysicalDeviceIDProperties::deviceUUID`, which Wine passes through: the layer records each host device's UUID with its `MTLDevice`.
+The patched route matches the application's device by exporting its `MTLDevice` on the Windows side. The layer route uses `VkPhysicalDeviceIDProperties::deviceUUID`, which Wine passes through: the layer records each host device's UUID with its `MTLDevice` when a device is created on it, and the bridge's Unix half compares that device's `registryID` with Monado's. A Vulkan 1.0 instance cannot query the UUID; the layer then accepts only an unambiguous device.
 
-The interface the bridge's Unix half uses (`txr_interop_v1_*`, exported by the layer) is versioned on its own. The bridge must check for it before using a marker. Without the layer the marker reaches the driver as an invalid format, so the bridge falls back to the patched route or reports that Vulkan is unavailable.
+The interface (`src/vulkan_layer/txr_interop_v1.h`, functions `txr_interop_v1_*` exported by the layer) is versioned on its own. The bridge's Unix half finds the layer among the loaded images, as it already finds KosmicKrisp for foveation, and uses it only once a Vulkan instance has been created through it. Otherwise the bridge keeps the patched route (`VK_EXT_metal_objects` from winevulkan), or reports `XR_ERROR_GRAPHICS_DEVICE_INVALID` on a runner whose winevulkan hides it. `MWXR_VULKAN_INTEROP=wine` keeps the patched route even with the layer present. With the layer, `xrGetVulkanDeviceExtensionsKHR` requires nothing, since the layer enables `VK_EXT_metal_objects` where the application cannot see it.
 
-## Measurements
+## OpenXR results
+
+`tests/windows/openxr_vulkan_probe.cpp` runs a complete OpenXR Vulkan session against Monado through the bridge. It creates 1- and 2-layer swapchains, clears an acquired image, releases it, and copies it back to check every pixel (the application's own readback, for verification). `--bench 600` then renders 600 frames into a 2048×2048 two-layer swapchain. Each frame clears both layers, waits for a fence, releases, and submits a projection layer. The first 30 frames are excluded. Monado ran its simulated headset at 60 Hz, as no headset was connected.
+
+Every run below passed all pixel checks with `XR_KHR_vulkan_enable2`. `XR_KHR_vulkan_enable` passed on stock 26.3, on Preview's FEX half and on the patched runner. The layer imported Monado's own `MTLTexture`s and `MTLSharedEvent`, and the bridge synchronised on the GPU (`sync=gpu-shared-event`).
+
+| Runner | Route | Clear + fence | Release | Frame interval |
+| --- | --- | --- | --- | --- |
+| Patched 26.3 (Vulkan variant) | winevulkan | 1.07, 1.23 ms | 0.08 ms | 16.67 ms |
+| Stock 26.3 (bridge and DXMT variants) | layer | 1.05, 1.07, 1.21 ms | 0.06–0.08 ms | 16.67 ms |
+| Preview, Rosetta | layer | 0.98 ms | 0.08 ms | 16.68 ms |
+| Preview, FEX | layer | 1.01, 0.99 ms | 0.07 ms | 16.66–16.69 ms |
+
+One further patched-route run had a single 167 ms stall (average 4.18 ms) and is left out. The routes cost the same: the same images, the same synchronisation, and no per-frame work in the layer.
+
+With `MWXR_GAZE_FOVEATION=1 MWXR_KK_FOVEATION=1 KK_IMPLICIT_FDM=auto`, the bridge found KosmicKrisp and sent its gaze profile for the 2048×2048 views on the layer route, as on the patched one. The probe only clears, so the foveated rendering itself was not exercised.
+
+Without the layer on stock 26.3, the probe fails cleanly with `XR_ERROR_GRAPHICS_DEVICE_INVALID` at device selection.
+
+## Synthetic measurements
 
 `vkshare.exe` creates a 2048×2048 BGRA image and a timeline semaphore, then runs 600 frames of a GPU clear that signals the semaphore, timing submit-to-signal on the Windows side (first 10 frames excluded). The application never reads the image. In self-test mode the layer stands in for Monado: it creates the IOSurface and `MTLSharedEvent` itself, and after the objects are destroyed it reads one pixel (verification only). Every marked run ended with the expected pixel `0xff4080bf` and the event at 600.
 
@@ -49,19 +68,21 @@ The interface the bridge's Unix half uses (`txr_interop_v1_*`, exported by the l
 | Preview, FEX | KosmicKrisp arm64 | 0.28 ms | 0.35 ms | – | – |
 | Preview, FEX | MoltenVK | – | 0.70 ms | – | – |
 
-Ranges are over one to three runs of 600 frames. The added cost follows the IOSurface-backed image, not the shared-event semaphore: clearing a shared-storage IOSurface texture costs about 0.3 ms more than the driver's own private texture, on either driver. Monado's service swapchains are IOSurfaces with shared storage (`comp_metal_service_swapchain.m`), so the patched route renders into the same kind of image; the layer adds no per-frame work, since it intercepts only creation and destruction. A like-for-like XR comparison needs the full bridge on both routes.
+Ranges are over one to three runs of 600 frames. The added cost follows the IOSurface-backed image, not the shared-event semaphore: clearing a shared-storage IOSurface texture costs about 0.3 ms more than the driver's own private texture, on either driver. Monado's service swapchains are IOSurfaces with shared storage (`comp_metal_service_swapchain.m`), so the patched route renders into the same kind of image, as the OpenXR results above confirm.
 
-KosmicKrisp logs `imported MTLSharedEvent belongs to another MTLDevice` for an event made from the very `MTLDevice` it exported; synchronisation was correct. Its check compares `event.device.registryID`, and should be fixed in the fork.
+KosmicKrisp logs `imported MTLSharedEvent belongs to another MTLDevice` for every imported event, on the patched route as well as the layer route; synchronisation is correct. Its check compares `event.device.registryID` with its own device's, but on macOS 27.2 `MTLSharedEvent.device` is nil even for an event made by `newSharedEvent` on the default device. The fork should skip the check when the event reports no device.
 
 ## Not yet covered
 
-- **The real bridge.** The layer's Monado stand-in proves the import paths. The bridge still has to register Monado's textures and shared event through `txr_interop_v1`, create images with the marker, and match devices by UUID.
-- **Foveation.** The production layer should import Monado's `MTLTexture` with `VkImportMetalTextureInfoEXT`, as the bridge does today, so KosmicKrisp sees the same objects its implicit foveation reads. Not tested.
+- **Packaging.** NotProton does not install the layer yet. A runner needs the Khronos loader as `<arch>-unix/libMoltenVK.dylib`, the layer and its manifest beside it, `VK_DRIVER_FILES` naming KosmicKrisp, and the layer enabled (`VK_ADD_LAYER_PATH` with `VK_INSTANCE_LAYERS`, or as an implicit layer). The bridge's two halves must come from the same build, since their interface changed. FEX runners load the Windows half from `aarch64-windows`.
+- **A real game.** Only the probe has run. Foveated rendering on the layer route, and applications with several Vulkan devices or instances, are untested.
 - **OpenGL through Zink.** Windows Zink's `wglExportMetalTextureMWXR` calls `vkExportMetalObjectsEXT` through winevulkan (`zink_resource.c`), which stock Wine refuses. The same layer could export instead: Zink marks the images it allocates, and the layer records each host image's `MTLTexture` under the token for the bridge's Unix half. Wine's open merge request "opengl32: Just use Zink" builds Zink as Wine's own PE OpenGL; MetalSharp ships Zink beside its own WineMetalGL. Both would render through the same host Vulkan, and so through this layer.
 - **A Windows Vulkan driver** (the Khronos Windows loader with our own PE driver and Unix thunks) would not depend on winevulkan at all, but it reimplements what winevulkan's generated thunks do, WoW64 included. It is only worth it if a future CrossOver stops loading `libMoltenVK.dylib` from beside win32u.
 - **Host memory** (`VK_EXT_external_memory_host` with linear images) remains a fallback; nothing here needed it.
 
 ## Reproducing
+
+`scripts/build-in-process-gate.zsh` builds the layer beside each architecture's `wineopenxr.so`, with its manifest. The OpenXR results came from a clone of a NotProton runner with the bridge's files replaced, the loader installed as `libMoltenVK.dylib`, and `VK_ADD_LAYER_PATH`, `VK_INSTANCE_LAYERS=VK_LAYER_TXR_metal_interop`, `VK_DRIVER_FILES` and `MWXR_NATIVE_RUNTIME_JSON` set. The synthetic fixtures run with:
 
 ```zsh
 prototypes/vulkan-layer/run-matrix.zsh \
@@ -69,4 +90,4 @@ prototypes/vulkan-layer/run-matrix.zsh \
   /path/to/x86_64/libvulkan.1.dylib /path/to/kosmickrisp_x86_64.json plain image event marked named
 ```
 
-It builds the layer (universal) and the fixtures (Win64, MinGW), clones the runner under `$WORK`, installs the loader as the clone's `libMoltenVK.dylib`, and runs the probe and the sharing fixture. For Preview's FEX half pass `aarch64`, an arm64 loader and an arm64 driver manifest.
+It builds the layer (universal, with `TXR_LAYER_SELFTEST=1` standing in for Monado) and the fixtures (Win64, MinGW), clones the runner under `$WORK`, installs the loader as the clone's `libMoltenVK.dylib`, and runs the probe and the sharing fixture. For Preview's FEX half pass `aarch64`, an arm64 loader and an arm64 driver manifest.

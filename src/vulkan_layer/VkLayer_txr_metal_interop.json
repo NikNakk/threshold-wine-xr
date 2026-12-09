@@ -6,6 +6,6 @@
     "library_path": "./libVkLayer_txr_metal_interop.dylib",
     "api_version": "1.4.0",
     "implementation_version": "1",
-    "description": "Threshold XR Metal interop below Wine (prototype)"
+    "description": "Threshold XR: Metal interop for Windows Vulkan applications below Wine (txr_interop_v1)"
   }
 }

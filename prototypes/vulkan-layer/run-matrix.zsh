@@ -13,16 +13,17 @@
 #     MODE        plain, image, event, marked or named (default: plain marked)
 set -euo pipefail
 here=${0:A:h}
+layer=${here:h:h}/src/vulkan_layer
 runner=${1:A} host=$2 loader=${3:A} driver=${4:A}; shift 4
 modes=(${@:-plain marked})
 work=${WORK:-${TMPDIR:-/tmp}/txr-vulkan-layer}
 mkdir -p "$work"
 headers=$(brew --prefix vulkan-headers)/include
-clang -arch x86_64 -arch arm64 -dynamiclib -fobjc-arc -O2 -Wall -I"$headers" "$here/txr_layer.m" \
+clang -arch x86_64 -arch arm64 -dynamiclib -fobjc-arc -O2 -Wall -I"$headers" -I"$layer" "$layer/txr_metal_interop.m" \
   -framework Metal -framework IOSurface -framework Foundation \
   -install_name @rpath/libVkLayer_txr_metal_interop.dylib -o "$work/libVkLayer_txr_metal_interop.dylib"
 codesign -f -s - "$work/libVkLayer_txr_metal_interop.dylib" 2>/dev/null
-cp "$here/VkLayer_txr_metal_interop.json" "$work/"
+cp "$layer/VkLayer_txr_metal_interop.json" "$work/"
 for fixture in vkprobe vkshare; do
   x86_64-w64-mingw32-gcc -O2 -I"$headers" "$here/$fixture.c" -o "$work/$fixture.exe"
 done
@@ -45,6 +46,6 @@ cd "$work"
 "$wine" vkprobe.exe 2>/dev/null | head -2
 for mode in $modes; do
   "$wine" vkshare.exe 600 $mode 2> "vkshare-$mode.log" | head -2
-  grep -E 'txr-layer: (image|semaphore|selftest|name)' "vkshare-$mode.log" || true
+  grep -E 'txr-layer: (image|semaphore|selftest)' "vkshare-$mode.log" || true
 done
 "$server" -k 2>/dev/null || true

@@ -672,6 +672,39 @@ int32_t mw_gaze_foveation_call(void *args)
     return 0;
 }
 
+// VK_LAYER_TXR_metal_interop, loaded privately by the Vulkan loader: find it by image name
+// and speak version 1 of its protocol.
+#include "../vulkan_layer/txr_interop_v1.h"
+static struct {
+    int looked;
+    txr_interop_v1_active_fn active;
+    txr_interop_v1_register_texture_fn register_texture;
+    txr_interop_v1_register_event_fn register_event;
+    txr_interop_v1_unregister_fn unregister;
+    txr_interop_v1_metal_device_fn metal_device;
+} interop;
+static int interop_active(void)
+{
+    if (!interop.active && interop.looked++ % 60 == 0) {
+        for (uint32_t i = 0; i < _dyld_image_count() && !interop.active; ++i) {
+            const char *name = _dyld_get_image_name(i);
+            size_t n = name ? strlen(name) : 0, k = strlen(TXR_INTEROP_V1_LIBRARY);
+            if (n < k || strcmp(name + n - k, TXR_INTEROP_V1_LIBRARY)) continue;
+            void *handle = dlopen(name, RTLD_LAZY | RTLD_NOLOAD);
+            txr_interop_v1_version_fn version = handle ? (txr_interop_v1_version_fn)dlsym(handle, "txr_interop_v1_version") : NULL;
+            if (!version || version() != 1) continue;
+            interop.register_texture = (txr_interop_v1_register_texture_fn)dlsym(handle, "txr_interop_v1_register_texture");
+            interop.register_event = (txr_interop_v1_register_event_fn)dlsym(handle, "txr_interop_v1_register_event");
+            interop.unregister = (txr_interop_v1_unregister_fn)dlsym(handle, "txr_interop_v1_unregister");
+            interop.metal_device = (txr_interop_v1_metal_device_fn)dlsym(handle, "txr_interop_v1_metal_device");
+            if (interop.register_texture && interop.register_event && interop.unregister && interop.metal_device)
+                interop.active = (txr_interop_v1_active_fn)dlsym(handle, "txr_interop_v1_active");
+            if (interop.active) fprintf(stderr, "wineopenxr: Vulkan Metal interop layer found (protocol 1)\n");
+        }
+    }
+    return interop.active && interop.active();
+}
+
 // Vulkan graphics queries use Metal identities; no native Vulkan handles enter here.
 int32_t mw_vulkan_native_call(void *args)
 {
@@ -688,6 +721,21 @@ int32_t mw_vulkan_native_call(void *args)
             id<MTLTexture> texture = (id<MTLTexture>)(uintptr_t)p->object;
             p->array_texture = texture.textureType == MTLTextureType2DArray;
             if (texture.textureType == MTLTextureType2D || p->array_texture) p->result = XR_SUCCESS;
+        } else if (p->op == MW_VK_INTEROP) {
+            if (interop_active()) p->result = XR_SUCCESS;
+        } else if (p->op == MW_VK_MATCH_UUID && interop_active()) {
+            id<MTLDevice> device = (id<MTLDevice>)interop.metal_device((const uint8_t *)(uintptr_t)p->object);
+            if (device && p->instance->required_metal_device &&
+                device.registryID == [(id<MTLDevice>)p->instance->required_metal_device registryID]) {
+                p->out = (uint64_t)(uintptr_t)device; p->result = XR_SUCCESS;
+            }
+        } else if ((p->op == MW_VK_REGISTER_TEXTURE || p->op == MW_VK_REGISTER_EVENT) && p->object && interop_active()) {
+            void *object = (void *)(uintptr_t)p->object;
+            p->out = p->op == MW_VK_REGISTER_TEXTURE ? interop.register_texture(object) : interop.register_event(object);
+            if (p->out) p->result = XR_SUCCESS;
+        } else if (p->op == MW_VK_UNREGISTER && interop_active()) {
+            interop.unregister((uint32_t)p->object);
+            p->result = XR_SUCCESS;
         }
     }
     return 0;

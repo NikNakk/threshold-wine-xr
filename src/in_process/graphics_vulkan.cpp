@@ -4,6 +4,7 @@
 // the unix boundary: Wine's dispatchable Vulkan handles must never do so.
 #include "graphics_vulkan.h"
 #include "bridge_log.h"
+#include "../vulkan_layer/txr_interop_v1.h"
 #include <vulkan/vulkan_metal.h>
 #include <stdio.h>
 
@@ -31,12 +32,22 @@ static XrResult vk_result(VkResult r)
     return XR_ERROR_GRAPHICS_DEVICE_INVALID;
 }
 static XrResult native_call(wine_XrInstance *instance, XrSystemId system, uint32_t op,
-                            uint64_t object = 0, uint32_t *array_texture = nullptr)
+                            uint64_t object = 0, uint32_t *array_texture = nullptr, uint64_t *out = nullptr)
 {
-    mw_vulkan_native_params p = {instance, system, object, op, 0, XR_ERROR_RUNTIME_FAILURE};
+    mw_vulkan_native_params p = {instance, system, object, 0, op, 0, XR_ERROR_RUNTIME_FAILURE};
     if (UNIX_CALL(mw_vulkan_native, &p)) return XR_ERROR_RUNTIME_FAILURE;
     if (array_texture) *array_texture = p.array_texture;
+    if (out) *out = p.out;
     return p.result;
+}
+// Metal interop below Wine (VK_LAYER_TXR_metal_interop) when the layer is active; otherwise
+// winevulkan must expose VK_EXT_metal_objects (the Vulkan variant). MWXR_VULKAN_INTEROP=wine
+// keeps the second even with the layer present.
+static bool layer_interop(wine_XrInstance *instance)
+{
+    const char *choice = getenv("MWXR_VULKAN_INTEROP");
+    if (choice && !strcmp(choice, "wine")) return false;
+    return native_call(instance, 0, MW_VK_INTEROP) == XR_SUCCESS;
 }
 static bool enabled(XrInstance instance, bool v2)
 {
@@ -78,13 +89,31 @@ static XrResult extension_string(XrInstance instance, XrSystemId system, uint32_
 extern "C" XrResult WINAPI xrGetVulkanInstanceExtensionsKHR(XrInstance i, XrSystemId s, uint32_t n, uint32_t *c, char *b)
 { return extension_string(i, s, n, c, b, ""); }
 extern "C" XrResult WINAPI xrGetVulkanDeviceExtensionsKHR(XrInstance i, XrSystemId s, uint32_t n, uint32_t *c, char *b)
-{ return extension_string(i, s, n, c, b, VK_EXT_METAL_OBJECTS_EXTENSION_NAME); }
+{
+    // With the layer, VK_EXT_metal_objects is enabled below Wine, where the application cannot see it.
+    bool layer = enabled(i, false) && layer_interop(wine_instance_from_handle(i));
+    return extension_string(i, s, n, c, b, layer ? "" : VK_EXT_METAL_OBJECTS_EXTENSION_NAME);
+}
 
 // Export a device's actual Metal identity; selecting Vulkan device zero would
-// silently choose the wrong GPU on machines with more than one adapter.
+// silently choose the wrong GPU on machines with more than one adapter. With the layer the
+// device is known by its deviceUUID, which Wine passes through, once a VkDevice exists on it.
 static XrResult match_device(wine_XrInstance *parent, XrSystemId system, VkInstance instance,
-                             VkDevice device, uint64_t *metal = nullptr)
+                             VkPhysicalDevice physical, VkDevice device, bool layer, uint64_t *metal = nullptr)
 {
+    if (layer) {
+        auto props2 = instance_proc<PFN_vkGetPhysicalDeviceProperties2>(instance, "vkGetPhysicalDeviceProperties2");
+        if (!props2) props2 = instance_proc<PFN_vkGetPhysicalDeviceProperties2>(instance, "vkGetPhysicalDeviceProperties2KHR");
+        VkPhysicalDeviceIDProperties id = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+        VkPhysicalDeviceProperties2 properties = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &id};
+        if (props2) props2(physical, &properties);
+        // Without the query (a Vulkan 1.0 instance) the layer accepts only an unambiguous device.
+        uint64_t found = 0;
+        XrResult r = native_call(parent, system, MW_VK_MATCH_UUID, props2 ? (uint64_t)(uintptr_t)id.deviceUUID : 0,
+                                 nullptr, &found);
+        if (XR_SUCCEEDED(r) && metal) *metal = found;
+        return r;
+    }
     auto gdpa = instance_proc<PFN_vkGetDeviceProcAddr>(instance, "vkGetDeviceProcAddr");
     auto export_objects = gdpa ? (PFN_vkExportMetalObjectsEXT)gdpa(device, "vkExportMetalObjectsEXT") : nullptr;
     if (!export_objects) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
@@ -110,6 +139,7 @@ static XrResult graphics_device(XrInstance xr, XrSystemId system, VkInstance ins
     auto create = instance_proc<PFN_vkCreateDevice>(instance, "vkCreateDevice");
     auto gdpa = instance_proc<PFN_vkGetDeviceProcAddr>(instance, "vkGetDeviceProcAddr");
     if (!enumerate || !queues || !extensions || !create || !gdpa) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    bool layer = layer_interop(parent);
     uint32_t count = 0;
     VkResult vr = enumerate(instance, &count, nullptr);
     if (vr != VK_SUCCESS || !count) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
@@ -126,7 +156,7 @@ static XrResult graphics_device(XrInstance xr, XrSystemId system, VkInstance ins
         if (extensions(devices[i], nullptr, &ec, ext) == VK_SUCCESS)
             for (uint32_t j = 0; j < ec; ++j) has_metal |= !strcmp(ext[j].extensionName, VK_EXT_METAL_OBJECTS_EXTENSION_NAME);
         free(ext);
-        if (!has_metal) continue;
+        if (!has_metal && !layer) continue;
         queues(devices[i], &qc, nullptr);
         auto *families = (VkQueueFamilyProperties *)calloc(qc, sizeof(VkQueueFamilyProperties));
         if (!families) { r = XR_ERROR_OUT_OF_MEMORY; break; }
@@ -140,10 +170,10 @@ static XrResult graphics_device(XrInstance xr, XrSystemId system, VkInstance ins
         const char *extension = VK_EXT_METAL_OBJECTS_EXTENSION_NAME;
         VkDeviceCreateInfo ci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
         ci.queueCreateInfoCount = 1; ci.pQueueCreateInfos = &queue;
-        ci.enabledExtensionCount = 1; ci.ppEnabledExtensionNames = &extension;
+        ci.enabledExtensionCount = layer ? 0 : 1; ci.ppEnabledExtensionNames = &extension;
         VkDevice probe = VK_NULL_HANDLE;
         if (create(devices[i], &ci, nullptr, &probe) != VK_SUCCESS) continue;
-        XrResult match = match_device(parent, system, instance, probe);
+        XrResult match = match_device(parent, system, instance, devices[i], probe, layer);
         ((PFN_vkDestroyDevice)gdpa(probe, "vkDestroyDevice"))(probe, nullptr);
         if (XR_SUCCEEDED(match)) { *out = devices[i]; parent->vulkan_instance = instance; parent->vulkan_physical = devices[i]; r = XR_SUCCESS; break; }
     }
@@ -194,7 +224,7 @@ extern "C" XrResult WINAPI xrCreateVulkanDeviceKHR(XrInstance i, const XrVulkanD
         ext[j] = ci.ppEnabledExtensionNames[j];
         has_metal |= !strcmp(ext[j], VK_EXT_METAL_OBJECTS_EXTENSION_NAME);
     }
-    if (!has_metal) ext[ci.enabledExtensionCount++] = VK_EXT_METAL_OBJECTS_EXTENSION_NAME;
+    if (!has_metal && !layer_interop(parent)) ext[ci.enabledExtensionCount++] = VK_EXT_METAL_OBJECTS_EXTENSION_NAME;
     ci.ppEnabledExtensionNames = ext;
     auto create = (PFN_vkCreateDevice)info->pfnGetInstanceProcAddr(parent->vulkan_instance, "vkCreateDevice");
     if (!create) { free(ext); return XR_ERROR_GRAPHICS_DEVICE_INVALID; }
@@ -207,6 +237,7 @@ struct VulkanSwap;
 struct VulkanSession {
     VkInstance instance; VkPhysicalDevice physical; VkDevice device; VkQueue queue;
     PFN_vkGetDeviceProcAddr gdpa;
+    bool layer; // Metal interop through VK_LAYER_TXR_metal_interop
     VkFence fence;
     // GPU ordering: a timeline semaphore on the session's MTLSharedEvent. Release signals
     // the next value after the application's queue work; Metal waits for it on the GPU.
@@ -267,7 +298,8 @@ XrResult mw_vk_create_session(XrInstance xr, const XrSessionCreateInfo *info, Xr
     s->instance = binding->instance; s->physical = binding->physicalDevice; s->device = binding->device;
     s->gdpa = instance_proc<PFN_vkGetDeviceProcAddr>(s->instance, "vkGetDeviceProcAddr");
     uint64_t metal = 0;
-    r = match_device(parent, info->systemId, s->instance, s->device, &metal);
+    s->layer = layer_interop(parent);
+    r = match_device(parent, info->systemId, s->instance, s->physical, s->device, s->layer, &metal);
     auto queues = instance_proc<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(s->instance, "vkGetPhysicalDeviceQueueFamilyProperties");
     uint32_t count = 0; queues(s->physical, &count, nullptr);
     auto *families = (VkQueueFamilyProperties *)calloc(count, sizeof(VkQueueFamilyProperties));
@@ -301,15 +333,25 @@ XrResult mw_vk_create_session(XrInstance xr, const XrSessionCreateInfo *info, Xr
         import.mtlSharedEvent = (MTLSharedEvent_id)wrapper->metal_event;
         VkSemaphoreTypeCreateInfo type = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, &import};
         type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE; type.initialValue = wrapper->fence_value;
+        // With the layer the event travels as a token in the initial value; the layer
+        // imports it below Wine and starts the semaphore at the event's own value.
+        uint64_t token = 0;
+        if (s->layer) {
+            type.pNext = nullptr;
+            if (XR_SUCCEEDED(native_call(parent, 0, MW_VK_REGISTER_EVENT, (uint64_t)wrapper->metal_event, nullptr, &token)))
+                type.initialValue = TXR_INTEROP_V1_SEMAPHORE_MAGIC | token;
+        }
         VkSemaphoreCreateInfo create = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &type};
-        VkResult vr = device_proc<PFN_vkCreateSemaphore>(s, "vkCreateSemaphore")(s->device, &create, nullptr, &s->timeline);
+        VkResult vr = s->layer && !token ? VK_ERROR_INVALID_EXTERNAL_HANDLE :
+            device_proc<PFN_vkCreateSemaphore>(s, "vkCreateSemaphore")(s->device, &create, nullptr, &s->timeline);
+        if (vr != VK_SUCCESS && token) native_call(parent, 0, MW_VK_UNREGISTER, token);
         if (vr != VK_SUCCESS) {
             s->timeline = VK_NULL_HANDLE;
             mw_log("wineopenxr: Vulkan timeline on the Metal event failed (%d); using the CPU fence wait\n", vr);
         }
     }
-    mw_log("wineopenxr: session backend=kosmickrisp api=Vulkan sync=%s native=Metal\n",
-            s->timeline ? "gpu-shared-event" : "fence-cpu-wait");
+    mw_log("wineopenxr: session backend=kosmickrisp api=Vulkan sync=%s native=Metal interop=%s\n",
+            s->timeline ? "gpu-shared-event" : "fence-cpu-wait", s->layer ? "layer" : "wine");
     *out = (XrSession)wrapper;
     return r;
 }
@@ -367,6 +409,17 @@ XrResult mw_vk_enumerate_images(XrSwapchain sc, uint32_t capacity, uint32_t *cou
             VkImportMetalTextureInfoEXT import = {VK_STRUCTURE_TYPE_IMPORT_METAL_TEXTURE_INFO_EXT};
             import.mtlTexture = (MTLTexture_id)metal[i].texture;
             VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, &import};
+            // With the layer the texture travels as a token after a marker in the view-format
+            // list, which Wine copies verbatim; the layer imports the texture below Wine.
+            uint64_t token = 0;
+            VkFormat marker[2];
+            VkImageFormatListCreateInfo list = {VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, nullptr, 2, marker};
+            if (s->layer) {
+                r = native_call(wrapper->session->instance, 0, MW_VK_REGISTER_TEXTURE, (uint64_t)metal[i].texture, nullptr, &token);
+                if (XR_FAILED(r)) break;
+                marker[0] = (VkFormat)TXR_INTEROP_V1_IMAGE_MARKER; marker[1] = (VkFormat)token;
+                ci.pNext = &list;
+            }
             ci.imageType = VK_IMAGE_TYPE_2D; ci.format = (VkFormat)wrapper->info.format;
             ci.extent = {wrapper->info.width, wrapper->info.height, 1};
             ci.mipLevels = 1; ci.arrayLayers = wrapper->info.arraySize; ci.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -375,6 +428,7 @@ XrResult mw_vk_enumerate_images(XrSwapchain sc, uint32_t capacity, uint32_t *cou
             if (is_array && ci.arrayLayers == 1) ci.usage |= VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
             if (wrapper->info.usageFlags & XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT) ci.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
             r = vk_result(device_proc<PFN_vkCreateImage>(s, "vkCreateImage")(s->device, &ci, nullptr, &vk[i]));
+            if (XR_FAILED(r) && token) native_call(wrapper->session->instance, 0, MW_VK_UNREGISTER, token);
         }
         if (XR_SUCCEEDED(r) && (swap->textures = (void **)calloc(swap->count, sizeof(void *))))
             for (uint32_t i = 0; i < swap->count; ++i) swap->textures[i] = metal[i].texture;
@@ -385,8 +439,9 @@ XrResult mw_vk_enumerate_images(XrSwapchain sc, uint32_t capacity, uint32_t *cou
             free(vk); return r;
         }
         swap->images = vk;
-        mw_log("wineopenxr: swapchain=%p api=Vulkan images=%u %ux%u array=%u format=%lld zero-copy=yes sync=fence-cpu-wait\n",
-                wrapper, swap->count, wrapper->info.width, wrapper->info.height, wrapper->info.arraySize, (long long)wrapper->info.format);
+        mw_log("wineopenxr: swapchain=%p api=Vulkan images=%u %ux%u array=%u format=%lld zero-copy=yes interop=%s\n",
+                wrapper, swap->count, wrapper->info.width, wrapper->info.height, wrapper->info.arraySize,
+                (long long)wrapper->info.format, s->layer ? "layer" : "wine");
     }
     for (uint32_t i = 0; i < swap->count; ++i) images[i].image = swap->images[i];
     return XR_SUCCESS;

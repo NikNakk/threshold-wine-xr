@@ -47,6 +47,15 @@ clang -arch x86_64 -shared -D__WINESRC__ -D_WIN64 -DWINE_NO_LONG_TYPES -DWINE_UN
  -Wl,-install_name,@rpath/wineopenxr.so -Wl,-rpath,"${MWXR_NATIVE_LOADER:h}" \
  -Wl,-rpath,"${MWXR_WINE_RUNTIME}/lib/wine/x86_64-unix" \
  -o "${root}/x86_64-unix/wineopenxr.so"
+# The Vulkan Metal interop layer for runners with an unmodified Wine, beside the native
+# module of each architecture (docs/vulkan-runner-independent.md).
+build_layer() {
+ clang -arch $1 -dynamiclib -fobjc-arc -O2 -ffile-prefix-map="${repo}=." -I"${vulkan_headers}" \
+  "${repo}/src/vulkan_layer/txr_metal_interop.m" -framework Metal -framework IOSurface -framework Foundation \
+  -install_name @rpath/libVkLayer_txr_metal_interop.dylib -o "${root}/$2/libVkLayer_txr_metal_interop.dylib"
+ cp "${repo}/src/vulkan_layer/VkLayer_txr_metal_interop.json" "${root}/$2/"
+}
+build_layer x86_64 x86_64-unix
 # FEX runners (CrossOver Preview) run Wine as arm64 and FEX emulates the x86_64 PE half, so
 # only the native module needs a second build, against that runner's arm64 ntdll.so.
 if [[ -n ${MWXR_WINE_RUNTIME_ARM64:-} ]]; then
@@ -60,6 +69,7 @@ if [[ -n ${MWXR_WINE_RUNTIME_ARM64:-} ]]; then
   -Wl,-install_name,@rpath/wineopenxr.so -Wl,-rpath,"${MWXR_NATIVE_LOADER_ARM64:h}" \
   -Wl,-rpath,"${MWXR_WINE_RUNTIME_ARM64}/lib/wine/aarch64-unix" \
   -o "${root}/aarch64-unix/wineopenxr.so"
+ build_layer arm64 aarch64-unix
 fi
 print "Built experimental D3D11/Vulkan-to-Metal runtime at ${root}."
 

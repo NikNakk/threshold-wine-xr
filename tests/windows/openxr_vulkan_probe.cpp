@@ -16,7 +16,12 @@
 
 int main(int argc, char **argv)
 {
-    bool v2 = argc > 1 && !strcmp(argv[1], "--vulkan2");
+    // --vulkan2: XR_KHR_vulkan_enable2. --bench N: also time N frames on a 2048x2048 stereo swapchain.
+    bool v2 = false; unsigned bench = 0;
+    for (int a = 1; a < argc; ++a) {
+        if (!strcmp(argv[a], "--vulkan2")) v2 = true;
+        else if (!strcmp(argv[a], "--bench") && a + 1 < argc) bench = (unsigned)atoi(argv[++a]);
+    }
     HMODULE xr = LoadLibraryA("wineopenxr.dll"), vk = LoadLibraryA("vulkan-1.dll");
     if (!xr || !vk) { fprintf(stderr, "load failed %lu\n", GetLastError()); return 2; }
     auto xrGetInstanceProcAddr = (PFN_xrGetInstanceProcAddr)GetProcAddress(xr, "xrGetInstanceProcAddr");
@@ -48,7 +53,8 @@ int main(int argc, char **argv)
     XrGraphicsBindingVulkanKHR missing_binding = {XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR};
     XrSessionCreateInfo missing_info = {XR_TYPE_SESSION_CREATE_INFO, &missing_binding, 0, system};
     XrSession missing_session = XR_NULL_HANDLE;
-    if (xrCreateSession(instance, &missing_info, &missing_session) != XR_ERROR_GRAPHICS_REQUIREMENTS_CALL_MISSING) return 15;
+    XrResult missing = xrCreateSession(instance, &missing_info, &missing_session);
+    if (missing != XR_ERROR_GRAPHICS_REQUIREMENTS_CALL_MISSING) { fprintf(stderr, "session without requirements: %d\n", (int)missing); return 15; }
     XrGraphicsRequirementsVulkanKHR req = {XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN_KHR};
     PFN_xrGetVulkanGraphicsRequirementsKHR get_req;
     CHECK(xrGetInstanceProcAddr(instance, v2 ? "xrGetVulkanGraphicsRequirements2KHR" : "xrGetVulkanGraphicsRequirementsKHR", (PFN_xrVoidFunction *)&get_req));
@@ -80,6 +86,7 @@ int main(int argc, char **argv)
     VK_PROC(vkAllocateMemory); VK_PROC(vkBindBufferMemory); VK_PROC(vkCmdCopyImageToBuffer);
     VK_PROC(vkMapMemory); VK_PROC(vkUnmapMemory); VK_PROC(vkDestroyBuffer); VK_PROC(vkFreeMemory);
     VkPhysicalDevice physical = VK_NULL_HANDLE;
+    const char *metal = "VK_EXT_metal_objects";
     if (v2) {
         XR_PROC(xrGetVulkanGraphicsDevice2KHR);
         XrVulkanGraphicsDeviceGetInfoKHR gi = {XR_TYPE_VULKAN_GRAPHICS_DEVICE_GET_INFO_KHR, nullptr, system, vk_instance};
@@ -92,7 +99,11 @@ int main(int argc, char **argv)
         CHECK(xrGetVulkanDeviceExtensionsKHR(instance, system, 0, &count, nullptr));
         if (count > 1 && xrGetVulkanDeviceExtensionsKHR(instance, system, count - 1, &count, required) != XR_ERROR_SIZE_INSUFFICIENT) return 5;
         CHECK(xrGetVulkanDeviceExtensionsKHR(instance, system, sizeof(required), &count, required));
-        if (strcmp(required, "VK_EXT_metal_objects")) return 6;
+        // The Vulkan variant's winevulkan exposes VK_EXT_metal_objects; under an unmodified
+        // Wine the interop layer enables it below Wine and nothing is required.
+        if (*required && strcmp(required, "VK_EXT_metal_objects")) return 6;
+        if (!*required) metal = nullptr;
+        printf("device extensions required: %s\n", *required ? required : "(none)");
     }
     vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, nullptr);
     std::vector<VkQueueFamilyProperties> families(count);
@@ -102,7 +113,6 @@ int main(int argc, char **argv)
     if (family == count) return 7;
     float priority = 1;
     VkDeviceQueueCreateInfo qi = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, nullptr, 0, family, 1, &priority};
-    const char *metal = "VK_EXT_metal_objects";
     VkDeviceCreateInfo di = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi;
     VkDevice device;
@@ -113,7 +123,7 @@ int main(int argc, char **argv)
         VkResult result;
         CHECK(xrCreateVulkanDeviceKHR(instance, &ci, &device, &result)); CHECK(result);
     } else {
-        di.enabledExtensionCount = 1; di.ppEnabledExtensionNames = &metal;
+        di.enabledExtensionCount = metal ? 1 : 0; di.ppEnabledExtensionNames = &metal;
         CHECK(vkCreateDevice(physical, &di, nullptr, &device));
     }
     VkQueue queue; vkGetDeviceQueue(device, family, 0, &queue);
@@ -229,6 +239,72 @@ int main(int argc, char **argv)
         CHECK(xrEndFrame(session, &end));
         CHECK(xrDestroySwapchain(swap));
         printf("PASS Vulkan%s imported %u-layer Metal swapchain, all pixels, release fence and call order\n", v2 ? "2" : "", layers);
+    }
+    if (bench) {
+        VK_PROC(vkCreateFence); VK_PROC(vkWaitForFences); VK_PROC(vkResetFences); VK_PROC(vkDestroyFence);
+        VK_PROC(vkFreeCommandBuffers);
+        XrSwapchainCreateInfo ci = {XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        ci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
+        ci.format = VK_FORMAT_R8G8B8A8_UNORM; ci.sampleCount = 1; ci.width = ci.height = 2048;
+        ci.faceCount = ci.mipCount = 1; ci.arraySize = 2;
+        XrSwapchain swap; CHECK(xrCreateSwapchain(session, &ci, &swap));
+        CHECK(xrEnumerateSwapchainImages(swap, 0, &count, nullptr));
+        std::vector<XrSwapchainImageVulkanKHR> images(count, {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR});
+        CHECK(xrEnumerateSwapchainImages(swap, count, &count, (XrSwapchainImageBaseHeader *)images.data()));
+        VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; VkFence fence; CHECK(vkCreateFence(device, &fi, nullptr, &fence));
+        VkCommandBufferAllocateInfo ca = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+        VkCommandBuffer cmd; CHECK(vkAllocateCommandBuffers(device, &ca, &cmd));
+        LARGE_INTEGER freq, t0, t1, t2, t3, last = {}; QueryPerformanceFrequency(&freq);
+        double gpu = 0, release = 0, interval = 0, gpu_max = 0; unsigned timed = 0;
+        auto ms = [&](LARGE_INTEGER a, LARGE_INTEGER b) { return (b.QuadPart - a.QuadPart) * 1000.0 / freq.QuadPart; };
+        for (unsigned f = 0; f < bench; ++f) {
+            XrFrameWaitInfo frame_wait = {XR_TYPE_FRAME_WAIT_INFO}; XrFrameState frame = {XR_TYPE_FRAME_STATE};
+            CHECK(xrWaitFrame(session, &frame_wait, &frame));
+            QueryPerformanceCounter(&t0);
+            XrFrameBeginInfo frame_begin = {XR_TYPE_FRAME_BEGIN_INFO}; CHECK(xrBeginFrame(session, &frame_begin));
+            XrSwapchainImageAcquireInfo ai = {XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO}; uint32_t index;
+            CHECK(xrAcquireSwapchainImage(swap, &ai, &index));
+            XrSwapchainImageWaitInfo wi = {XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, nullptr, XR_INFINITE_DURATION};
+            CHECK(xrWaitSwapchainImage(swap, &wi));
+            VkCommandBufferBeginInfo cb = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; CHECK(vkBeginCommandBuffer(cmd, &cb));
+            VkImageMemoryBarrier barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image = images[index].image; barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 2};
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+            VkClearColorValue color = {{(f % 60) / 60.0f, 0.5f, 0.75f, 1.0f}};
+            vkCmdClearColorImage(cmd, images[index].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &color, 1, &barrier.subresourceRange);
+            barrier.oldLayout = barrier.newLayout; barrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+            CHECK(vkEndCommandBuffer(cmd));
+            VkSubmitInfo submit = {VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount = 1; submit.pCommandBuffers = &cmd;
+            CHECK(vkResetFences(device, 1, &fence));
+            QueryPerformanceCounter(&t1);
+            CHECK(vkQueueSubmit(queue, 1, &submit, fence));
+            CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX));
+            QueryPerformanceCounter(&t2);
+            XrSwapchainImageReleaseInfo ri = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO}; CHECK(xrReleaseSwapchainImage(swap, &ri));
+            QueryPerformanceCounter(&t3);
+            XrViewLocateInfo locate = {XR_TYPE_VIEW_LOCATE_INFO, nullptr, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, frame.predictedDisplayTime, space};
+            XrViewState view_state = {XR_TYPE_VIEW_STATE}; XrView views[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}}; uint32_t view_count;
+            CHECK(xrLocateViews(session, &locate, &view_state, 2, &view_count, views));
+            XrCompositionLayerProjectionView pv[2] = {{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}, {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
+            for (unsigned eye = 0; eye < 2; ++eye) { pv[eye].pose = views[eye].pose; pv[eye].fov = views[eye].fov; pv[eye].subImage = {swap, {{0,0},{2048,2048}}, eye}; }
+            XrCompositionLayerProjection projection = {XR_TYPE_COMPOSITION_LAYER_PROJECTION, nullptr, 0, space, 2, pv};
+            const XrCompositionLayerBaseHeader *layer = (XrCompositionLayerBaseHeader *)&projection;
+            XrFrameEndInfo end = {XR_TYPE_FRAME_END_INFO, nullptr, frame.predictedDisplayTime, XR_ENVIRONMENT_BLEND_MODE_OPAQUE, 1, &layer};
+            CHECK(xrEndFrame(session, &end));
+            if (f >= 30) { // past start-up
+                double g = ms(t1, t2); gpu += g; if (g > gpu_max) gpu_max = g;
+                release += ms(t2, t3); interval += ms(last, t0); ++timed;
+            }
+            last = t0;
+        }
+        printf("BENCH frames=%u clear(2x2048^2)+fence avg=%.3f ms max=%.3f ms release avg=%.3f ms frame interval avg=%.3f ms\n",
+               timed, gpu / timed, gpu_max, release / timed, interval / timed);
+        vkFreeCommandBuffers(device, pool, 1, &cmd); vkDestroyFence(device, fence, nullptr);
+        CHECK(xrDestroySwapchain(swap));
     }
     CHECK(xrDestroySpace(space));
     CHECK(xrDestroySession(session));
