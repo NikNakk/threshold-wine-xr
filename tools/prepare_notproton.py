@@ -335,8 +335,13 @@ def stage_fex(stage,bridge,windows_bridge,artifacts,native_loader=None):
     then finds the native half in aarch64-unix.
     """
     unix=stage/'variants/bridge/aarch64-unix'
-    copy(bridge/'aarch64-unix/wineopenxr.so',unix/'wineopenxr.so')
-    loader=Path(native_loader).expanduser() if native_loader else bridge/'lib/aarch64/libopenxr_loader.dylib'
+    # A release's macos-arm64 package carries the module and its loader; a development
+    # build keeps them in aarch64-unix and lib/aarch64.
+    package=artifacts.get('threshold-wine-xr/macos-arm64')
+    native=Path(package) if package else bridge
+    copy(native/'aarch64-unix/wineopenxr.so',unix/'wineopenxr.so')
+    loader=(Path(native_loader).expanduser() if native_loader else
+            native/'lib/libopenxr_loader.dylib' if package else bridge/'lib/aarch64/libopenxr_loader.dylib')
     copy(loader,unix/'libopenxr_loader.dylib')
     relocate_for_runner(unix/'wineopenxr.so',unix/'libopenxr_loader.dylib')
     copy(windows_bridge/'x86_64-windows/wineopenxr.dll',stage/'variants/bridge/aarch64-windows/wineopenxr.dll')

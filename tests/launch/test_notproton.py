@@ -266,6 +266,21 @@ class NotProton(unittest.TestCase):
         self.assertIsNone(json.loads((notproton.prepare(self.stack,self.bridge,self.loader,self.root/'plain')
                                       /'threshold-notproton.json').read_text())['fex'])
 
+    def test_fex_takes_the_bridge_arm64_half_from_its_release_package(self):
+        self.add_fex()
+        (self.bridge/'aarch64-unix/wineopenxr.so').unlink()
+        (self.bridge/'lib/aarch64/libopenxr_loader.dylib').unlink()
+        package=self.root/'threshold-wine-xr/macos-arm64'
+        self.write(package,'aarch64-unix/wineopenxr.so',b'released arm64 module')
+        self.write(package,'lib/libopenxr_loader.dylib',b'released arm64 loader')
+        stack=json.loads(self.stack.read_text())
+        stack['artifacts']['threshold-wine-xr/macos-arm64']=str(package)
+        self.stack.write_text(json.dumps(stack))
+        out=self.prepare(fex=True)
+        unix=out/'variants/bridge/aarch64-unix'
+        self.assertEqual((unix/'libopenxr_loader.dylib').read_bytes(),b'released arm64 loader')
+        self.assertTrue((unix/'wineopenxr.so').is_file())
+
     def test_fex_prefers_an_arm64ec_dxmt(self):
         self.add_fex(arm64ec=True)
         out=self.prepare(fex=True)

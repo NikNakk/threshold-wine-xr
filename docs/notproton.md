@@ -51,8 +51,8 @@ NotProton puts only a variant's `aarch64-windows` DLLs into a FEX prefix's `syst
 
 `--fex` needs:
 
-- `aarch64-unix/wineopenxr.so` in the bridge build. Build it by setting `MWXR_WINE_RUNTIME_ARM64` (the CrossOver Preview `SharedSupport/CrossOver` folder, for its arm64 `ntdll.so`) and `MWXR_NATIVE_LOADER_ARM64` for [the build script](build-and-run.md#build-the-bridge). Both halves must come from the same build, because the PE half and the Unix half share one call table.
-- An arm64 Khronos `libopenxr_loader.dylib`, at `lib/aarch64/` in a package or named with `--fex-native-loader`.
+- The bridge's arm64 half: a release's `macos-arm64` package (`threshold-wine-xr/macos-arm64` in the stack), or `aarch64-unix/wineopenxr.so` in a development build. Build that by setting `MWXR_WINE_RUNTIME_ARM64` (the CrossOver Preview `SharedSupport/CrossOver` folder, for its arm64 `ntdll.so`) and `MWXR_NATIVE_LOADER_ARM64` for [the build script](build-and-run.md#build-the-bridge). Both halves must come from the same build, because the PE half and the Unix half share one call table. Release CI links the arm64 half against a stub of `ntdll.so` made from its Wine SDK's exports (`release/link_stub.py`); the runner's own `ntdll.so` serves it at load.
+- An arm64 Khronos `libopenxr_loader.dylib`: `lib/` in the `macos-arm64` package, `lib/aarch64/` in a development build, or named with `--fex-native-loader`.
 - `monado/macos-arm64` and `dxmt/macos-arm64` (`aarch64-unix/winemetal.so`) in the stack. `dxmt/windows-arm64ec` (`aarch64-windows/*.dll`) is optional.
 
 The bridge and DXMT variants list both builds. The Vulkan variant stays pinned to 26.3, because it replaces Wine's own modules built from that source. The Vulkan and OpenGL rows are offered only for the base tools. The foveation rows reach the FEX tools only when the arm64 `winemetal.so` is a foveation build. Use `--fex-build` and `--fex-tool` (repeatable) for another Preview build.

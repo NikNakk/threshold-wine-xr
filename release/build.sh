@@ -36,6 +36,16 @@ cmake -S "$openxr" -B "$RELEASE_WORK/loader-native" -G Ninja \
  -DBUILD_API_LAYERS=OFF -DBUILD_LOADER=ON -DDYNAMIC_LOADER=ON \
  -DBUILD_WITH_SYSTEM_JSONCPP=OFF -DCMAKE_CXX_FLAGS=-DJSONCPP_USING_SECURE_MEMORY=0
 cmake --build "$RELEASE_WORK/loader-native" --target openxr_loader --parallel 3
+# FEX runners (CrossOver Preview) load an arm64 native module with an arm64 loader. It
+# links against a stub of the runner's aarch64-unix ntdll.so made from this SDK's exports;
+# the runner's own ntdll.so satisfies those bindings at load.
+cmake -S "$openxr" -B "$RELEASE_WORK/loader-native-arm64" -G Ninja \
+ -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DBUILD_TESTS=OFF \
+ -DBUILD_API_LAYERS=OFF -DBUILD_LOADER=ON -DDYNAMIC_LOADER=ON \
+ -DBUILD_WITH_SYSTEM_JSONCPP=OFF -DCMAKE_CXX_FLAGS=-DJSONCPP_USING_SECURE_MEMORY=0
+cmake --build "$RELEASE_WORK/loader-native-arm64" --target openxr_loader --parallel 3
+python3 -I release/link_stub.py "$sdk/lib/wine/x86_64-unix/ntdll.so" \
+ "$RELEASE_WORK/wine-arm64-stub/lib/wine/aarch64-unix/ntdll.so"
 cmake -S "$openxr" -B "$RELEASE_WORK/loader-windows" -G Ninja \
  -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=Windows \
  -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++ \
@@ -47,6 +57,8 @@ export DXMT_SOURCE_DIR="$RELEASE_WORK/inputs/dxmt" MWXR_WINE_SDK="$sdk" MWXR_WIN
 export MWXR_WINE_SOURCE="$wine" OPENXR_SOURCE_DIR="$openxr"
 export VULKAN_HEADERS_DIR="$RELEASE_WORK/inputs/vulkan_headers/include"
 export MWXR_NATIVE_LOADER="$RELEASE_WORK/loader-native/src/loader/libopenxr_loader.dylib"
+export MWXR_WINE_RUNTIME_ARM64="$RELEASE_WORK/wine-arm64-stub"
+export MWXR_NATIVE_LOADER_ARM64="$RELEASE_WORK/loader-native-arm64/src/loader/libopenxr_loader.dylib"
 export MWXR_IN_PROCESS_BUILD="$RELEASE_WORK/bridge"
 zsh scripts/build-in-process-gate.zsh
 zsh scripts/build-graphics-interop-probe.zsh
@@ -59,6 +71,7 @@ print(paths[0])
 PY2
 )
 python3 release/package.py --build "$RELEASE_WORK/bridge" --native-loader "$MWXR_NATIVE_LOADER" \
+ --native-loader-arm64 "$MWXR_NATIVE_LOADER_ARM64" \
  --windows-loader "$windows_loader" \
  --source-archives "$RELEASE_WORK/source-archives" --version "$VERSION" \
  --commit "$GITHUB_SHA" --workflow-run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --output dist

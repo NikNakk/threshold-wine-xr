@@ -17,7 +17,10 @@ import tempfile
 COMPONENT='threshold-wine-xr'
 REPOSITORY='NikNakk/threshold-wine-xr'
 TOKEN=re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,159}\Z')
-PLATFORMS={'macos-x86_64':'wine-unix','windows-x86_64':'wine-dlls'}
+# macos-arm64 is the native half FEX runners (CrossOver Preview) load; they emulate the
+# x86_64 PE half, so there is no arm64 Windows build.
+PLATFORMS={'macos-x86_64':'wine-unix','macos-arm64':'wine-unix','windows-x86_64':'wine-dlls'}
+UNIX_ARCHES={'macos-x86_64':('x86_64','x86_64-unix'),'macos-arm64':('arm64','aarch64-unix')}
 DENIED={'steam.exe','steam_osx','steamclient.dll','steamclient64.dll','steamclient.dylib',
         'lsteamclient.dll','lsteamclient.so','steam_api.dll','steam_api64.dll','libsteam_api.dylib','ntdll.so','ntdll.dll'}
 
@@ -41,12 +44,13 @@ def copy_file(source,target):
     target.parent.mkdir(parents=True,exist_ok=True)
     shutil.copy2(source,target)
 
-def relocate_native(root):
-    binary=root/'x86_64-unix/wineopenxr.so'
+def relocate_native(root,platform='macos-x86_64'):
+    arch,unix=UNIX_ARCHES[platform]
+    binary=root/unix/'wineopenxr.so'
     loader=root/'lib/libopenxr_loader.dylib'
     for path in (binary,loader):
-        if subprocess.check_output(['lipo','-archs',str(path)],text=True).strip()!='x86_64':
-            raise ValueError('Native artifact must be x86_64')
+        if subprocess.check_output(['lipo','-archs',str(path)],text=True).strip()!=arch:
+            raise ValueError('Native artifact must be '+arch)
         dependencies=subprocess.check_output(['otool','-L',str(path)],text=True).splitlines()[1:]
         identity=subprocess.check_output(['otool','-D',str(path)],text=True).splitlines()[1:]
         for row in dependencies:
@@ -56,7 +60,7 @@ def relocate_native(root):
                 target='@rpath/ntdll.so'  # supplied by the selected Wine runtime
             elif Path(dependency).name=='libopenxr_loader.dylib' and path==binary:
                 # Found through the rpaths below: ../lib in this archive, or beside the module
-                # once it is laid into a runner's lib/wine/x86_64-unix (NotProton variants).
+                # once it is laid into a runner's lib/wine/<arch>-unix (NotProton variants).
                 target='@rpath/libopenxr_loader.dylib'
             else:raise ValueError('Unexpected native dependency: '+dependency)
             subprocess.run(['install_name_tool','-change',dependency,target,str(path)],check=True)
@@ -66,8 +70,8 @@ def relocate_native(root):
         for value in set(rpaths):
             subprocess.run(['install_name_tool','-delete_rpath',value,str(path)],check=True)
         if path==binary:
-            # Supported composed layout: <wine>/bridge/x86_64-unix; no Wine binary is bundled.
-            subprocess.run(['install_name_tool','-add_rpath','@loader_path/../../lib/wine/x86_64-unix',str(path)],check=True)
+            # Supported composed layout: <wine>/bridge/<arch>-unix; no Wine binary is bundled.
+            subprocess.run(['install_name_tool','-add_rpath','@loader_path/../../lib/wine/'+unix,str(path)],check=True)
             subprocess.run(['install_name_tool','-add_rpath','@loader_path',str(path)],check=True)
             subprocess.run(['install_name_tool','-add_rpath','@loader_path/../lib',str(path)],check=True)
         subprocess.run(['install_name_tool','-id','@rpath/'+path.name,str(path)],check=True)
@@ -88,8 +92,8 @@ def make_manifest(version,commit,workflow_run,entries):
         raise ValueError('Invalid release identity')
     if not re.fullmatch(r'https://github\.com/NikNakk/threshold-wine-xr/actions/runs/[0-9]+',workflow_run):
         raise ValueError('Wrong workflow provenance')
-    if len(entries)!=2 or {e['platform'] for e in entries}!=set(PLATFORMS):
-        raise ValueError('Both bridge halves must come from the same release')
+    if len(entries)!=len(PLATFORMS) or {e['platform'] for e in entries}!=set(PLATFORMS):
+        raise ValueError('Every bridge half must come from the same release')
     for entry in entries:
         if entry['name']!=f"{COMPONENT}-{version}-{entry['platform']}.tar.xz" or entry['role']!=PLATFORMS[entry['platform']]:
             raise ValueError('Unexpected archive identity')
@@ -98,7 +102,7 @@ def make_manifest(version,commit,workflow_run,entries):
         version=version,commit=commit,built=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
         workflow_run=workflow_run,provides={'integration':'windows-steam',**{k+'_revision':v['revision'] for k,v in inputs.items()}},artifacts=entries)
 
-def package(build,native_loader,windows_loader,source_archives,version,commit,workflow_run,output):
+def package(build,native_loader,native_loader_arm64,windows_loader,source_archives,version,commit,workflow_run,output):
     root=Path(__file__).resolve().parents[1]
     if not TOKEN.fullmatch(version):raise ValueError('Invalid version')
     if subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()!=commit:
@@ -116,6 +120,10 @@ def package(build,native_loader,windows_loader,source_archives,version,commit,wo
                     for path in (root/folder).glob('*'):
                         if path.is_file() and path.suffix in ('.zsh','.py'):copy_file(path,stage/folder/path.name)
                 relocate_native(stage)
+            elif platform=='macos-arm64':
+                copy_file(Path(build)/'aarch64-unix/wineopenxr.so',stage/'aarch64-unix/wineopenxr.so')
+                copy_file(native_loader_arm64,stage/'lib/libopenxr_loader.dylib')
+                relocate_native(stage,platform)
             else:
                 for name in ('wineopenxr.dll',):
                     copy_file(Path(build)/'x86_64-windows'/name,stage/'x86_64-windows'/name)
@@ -152,5 +160,5 @@ def package(build,native_loader,windows_loader,source_archives,version,commit,wo
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
-    for name in ('build','native-loader','windows-loader','source-archives','version','commit','workflow-run','output'):parser.add_argument('--'+name,required=True)
+    for name in ('build','native-loader','native-loader-arm64','windows-loader','source-archives','version','commit','workflow-run','output'):parser.add_argument('--'+name,required=True)
     package(**vars(parser.parse_args()))
