@@ -4,6 +4,8 @@
 
 UEVR itself is not included. Download a release from [UEVR's nightlies](https://github.com/praydog/UEVR-nightly) and unpack it into a folder of your own.
 
+Loading DLLs into another process is what anti-cheat systems look for. Use UEVR only with single-player games, never one with online anti-cheat: the game or its service may flag or ban the account.
+
 ## Build
 
 Install the Win64 MinGW compiler (`x86_64-w64-mingw32-gcc`) and run this from the bridge checkout.
