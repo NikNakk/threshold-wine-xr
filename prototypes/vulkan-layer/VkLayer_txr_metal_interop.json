@@ -1,0 +1,11 @@
+{
+  "file_format_version": "1.2.0",
+  "layer": {
+    "name": "VK_LAYER_TXR_metal_interop",
+    "type": "GLOBAL",
+    "library_path": "./libVkLayer_txr_metal_interop.dylib",
+    "api_version": "1.4.0",
+    "implementation_version": "1",
+    "description": "Threshold XR Metal interop below Wine (prototype)"
+  }
+}
