@@ -21,6 +21,7 @@ TOKEN=re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,159}\Z')
 # x86_64 PE half, so there is no arm64 Windows build.
 PLATFORMS={'macos-x86_64':'wine-unix','macos-arm64':'wine-unix','windows-x86_64':'wine-dlls'}
 UNIX_ARCHES={'macos-x86_64':('x86_64','x86_64-unix'),'macos-arm64':('arm64','aarch64-unix')}
+UEVR_FILES=('mwxr-uevr-inject.exe','mwxr-uevr-exit-guard.dll')
 DENIED={'steam.exe','steam_osx','steamclient.dll','steamclient64.dll','steamclient.dylib',
         'lsteamclient.dll','lsteamclient.so','steam_api.dll','steam_api64.dll','libsteam_api.dylib','ntdll.so','ntdll.dll'}
 
@@ -129,7 +130,10 @@ def package(build,native_loader,native_loader_arm64,windows_loader,source_archiv
                     copy_file(Path(build)/'x86_64-windows'/name,stage/'x86_64-windows'/name)
                 copy_file(Path(build)/'offscreen_unity_window.exe',stage/'offscreen_unity_window.exe')
                 copy_file(windows_loader,stage/'openxr_loader.dll')
-                for path in [stage/'x86_64-windows/wineopenxr.dll',stage/'openxr_loader.dll',stage/'offscreen_unity_window.exe']:
+                # The UEVR injector and the exit guard it loads into the game (docs/uevr.md).
+                uevr=[stage/'uevr'/name for name in UEVR_FILES]
+                for path in uevr:copy_file(Path(build)/'uevr'/path.name,path)
+                for path in [stage/'x86_64-windows/wineopenxr.dll',stage/'openxr_loader.dll',stage/'offscreen_unity_window.exe',*uevr]:
                     if 'PE32+ executable' not in subprocess.check_output(['file',str(path)],text=True):
                         raise ValueError('Expected Win64 binary')
                     imports=subprocess.check_output(['x86_64-w64-mingw32-objdump','-p',str(path)],text=True)

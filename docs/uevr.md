@@ -12,6 +12,8 @@ Install the Win64 MinGW compiler (`x86_64-w64-mingw32-gcc`) and run this from th
 ./scripts/build-uevr-injector.zsh   # build-in-process/uevr/mwxr-uevr-inject.exe and mwxr-uevr-exit-guard.dll
 ```
 
+Bridge releases also carry both files, in the `windows-x86_64` package's `uevr` folder.
+
 ## What the injector does
 
 It waits for the game's process and its first visible window, waits a further delay, and writes `Frontend_RequestedRuntime` into the game's UEVR config (`%APPDATA%\UnrealVRMod\<exe name>\config.txt`). It then loads into the game, in this order, the frontend's order: the exit guard, optionally `UEVRPluginNullifier.dll`, the runtime DLL, and `UEVRBackend.dll`. UEVR's menu opens with Insert.

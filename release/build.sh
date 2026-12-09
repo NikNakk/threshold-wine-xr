@@ -62,6 +62,7 @@ export MWXR_NATIVE_LOADER_ARM64="$RELEASE_WORK/loader-native-arm64/src/loader/li
 export MWXR_IN_PROCESS_BUILD="$RELEASE_WORK/bridge"
 zsh scripts/build-in-process-gate.zsh
 zsh scripts/build-graphics-interop-probe.zsh
+MWXR_UEVR_INJECTOR="$RELEASE_WORK/bridge/uevr/mwxr-uevr-inject.exe" zsh scripts/build-uevr-injector.zsh
 windows_loader=$(python3 - "$RELEASE_WORK/loader-windows" <<'PY2'
 from pathlib import Path
 import sys
