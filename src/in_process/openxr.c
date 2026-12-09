@@ -52,7 +52,13 @@ static void open_log_file(void)
 NTSTATUS init_openxr(void *args)
 {
     open_log_file();
+    // One prefix serves Rosetta and FEX tools, so it names Monado's client for each: the
+    // arm64 half (FEX) takes MWXR_NATIVE_RUNTIME_JSON_ARM64 when it is set.
     const char *manifest = getenv("MWXR_NATIVE_RUNTIME_JSON");
+#ifdef __aarch64__
+    const char *arm64 = getenv("MWXR_NATIVE_RUNTIME_JSON_ARM64");
+    if (arm64 && arm64[0]) manifest = arm64;
+#endif
     if (manifest && manifest[0] && setenv("XR_RUNTIME_JSON", manifest, 1)) return STATUS_UNSUCCESSFUL;
     fprintf(stderr, "wineopenxr: in-process native loader, pid=%d, D3D11/Vulkan to Metal, direct objects required\n", getpid());
     return STATUS_SUCCESS;
