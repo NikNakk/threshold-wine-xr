@@ -134,6 +134,15 @@ class NotProton(unittest.TestCase):
         self.assertEqual(env['XRIZER_STATE_HOME'],'C:\\ProgramData')
         self.assertEqual(env['RUST_LOG'],'xrizer=info')
 
+    def test_old_openvr_loaders_get_all_three_paths(self):
+        # An old openvr_api.dll ignores VR_OVERRIDE unless the config and log paths come too.
+        out=self.prepare()
+        row=records((out/'notproton/plugins'/notproton.CONF_NAME).read_text())[notproton.PLUGIN+'_OPENVR']
+        env=dict(v.split('=',1) for v in values(row,'env'))
+        self.assertEqual(env['VR_CONFIG_PATH'],'C:\\ProgramData\\xrizer')
+        self.assertEqual(env['VR_LOG_PATH'],'C:\\ProgramData\\xrizer')
+        self.assertIn('VR_OVERRIDE',env)
+
     def test_vulkan_variant_and_kosmickrisp_come_together(self):
         wine=self.root/'vulkan-wine'
         for name in notproton.VULKAN_WINE_FILES:
