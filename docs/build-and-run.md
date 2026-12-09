@@ -35,6 +35,7 @@ export OPENXR_SOURCE_DIR="$HOME/src/OpenXR-SDK"
 Output is `build-in-process/gate` (override with `MWXR_IN_PROCESS_BUILD`):
 
 - `x86_64-windows/wineopenxr.dll`: Wine builtin PE module.
+- `aarch64-unix/wineopenxr.so`: arm64 native module for FEX runners, built only when `MWXR_WINE_RUNTIME_ARM64` (a Wine runtime with `lib/wine/aarch64-unix/ntdll.so`, such as CrossOver Preview's `SharedSupport/CrossOver`) and `MWXR_NATIVE_LOADER_ARM64` (an arm64 Khronos loader) are set. FEX emulates the x86_64 PE module, so there is no arm64 PE build. See [CrossOver Preview with FEX](notproton.md#crossover-preview-with-fex).
 - `x86_64-unix/wineopenxr.so`: x86_64 native module. Keep the external loader and Wine libraries at their linked locations; this developer build is not a relocatable binary package.
 - `in_process_gate.exe`, `in_process_swapchain.exe`, Vulkan probes, and the Metal readback helper: diagnostic binaries.
 

@@ -18,7 +18,7 @@ No registry key is written: the Khronos Windows loader reads `XR_RUNTIME_JSON` b
 ## Requirements
 
 - macOS with Python 3.9 or later and the Xcode command-line tools. Preparation uses `otool` and `install_name_tool` to inspect and relocate the supplied libraries.
-- NotProton with a CrossOver runner set up. The default target is CrossOver 26.3 (`26.3.0.39832`, Wine 11.0) and its Rosetta tool `notproton-26.3`. The bridge's Unix side is x86_64, so FEX tools cannot load it; Rosetta tools of FEX builds (`notproton-fex-rosetta*`) can be named with `--tool`.
+- NotProton with a CrossOver runner set up. The default target is CrossOver 26.3 (`26.3.0.39832`, Wine 11.0) and its Rosetta tool `notproton-26.3`. CrossOver Preview with FEX is added with `--fex` (see [CrossOver Preview with FEX](#crossover-preview-with-fex)).
 - A bridge built against the matching CrossOver Wine source, and the Threshold XR launch stack described in [managed profiles](managed-profiles.md): Monado's x86_64 client, Windows xrizer and both DXMT artifacts.
 
 ## Prepare and install
@@ -35,6 +35,27 @@ python3 tools/prepare_notproton.py \
 The output is a new folder: the two variant trees, the staged files, a copy of xrizer, the descriptors and an inventory with hashes. `--install` copies `threshold-xr.conf` into NotProton's `plugins/` and `variants/` folders. It replaces only a file it wrote and refuses any other. Without `--install`, copy the files from `notproton/` yourself. Use `--crossover-build` and `--tool` (repeatable) for a different runner.
 
 The variants are pinned to the build with `build =` because `wineopenxr.so` and `winemetal.so` are compiled against that build's Wine. The tool relocates its copy of `wineopenxr.so` for the runner: the Khronos loader goes beside it and `@loader_path` becomes its only rpath, so it finds the runner's own `ntdll.so`. Any other rpath, such as a development SDK's, would load a second `ntdll.so` into the game. A packaged bridge carries its loader in `lib/`. For a development build (`build-in-process/gate`), name the x86_64 loader it was linked against with `--native-loader`.
+
+## CrossOver Preview with FEX
+
+CrossOver Preview's FEX download is one runner build (`27.0.0.41303-fex`) that NotProton offers as two tools. `notproton-fex-41303` runs Wine as arm64 and emulates the game's x86_64 code with FEX. `notproton-fex-rosetta-41303` runs the same build's x86_64 Wine under Rosetta. With `--fex`, the composition serves both tools as well as the 26.3 tool:
+
+| Piece | Rosetta tools | FEX tool |
+| --- | --- | --- |
+| `wineopenxr.dll` | `x86_64-windows` | the same x86_64 DLL, also in `aarch64-windows`; FEX emulates it |
+| `wineopenxr.so` and the Khronos loader | `x86_64-unix` | an arm64 build in `aarch64-unix` |
+| Native runtime | `MWXR_NATIVE_RUNTIME_JSON` (Monado x86_64 client) | `MWXR_NATIVE_RUNTIME_JSON_ARM64` (Monado arm64 client) |
+| DXMT | `x86_64-unix/winemetal.so` and x86_64 DLLs | an arm64 `winemetal.so` in `aarch64-unix`; ARM64EC DLLs if the stack has them, else the x86_64 DLLs |
+
+NotProton puts only a variant's `aarch64-windows` DLLs into a FEX prefix's `system32`. That copy is x86_64, so Wine looks for the builtin in `x86_64-windows` and loads its Unix half from `aarch64-unix`. NotProton does the same for its own `lsteamclient.dll`.
+
+`--fex` needs:
+
+- `aarch64-unix/wineopenxr.so` in the bridge build. Build it by setting `MWXR_WINE_RUNTIME_ARM64` (the CrossOver Preview `SharedSupport/CrossOver` folder, for its arm64 `ntdll.so`) and `MWXR_NATIVE_LOADER_ARM64` for [the build script](build-and-run.md#build-the-bridge). Both halves must come from the same build, because the PE half and the Unix half share one call table.
+- An arm64 Khronos `libopenxr_loader.dylib`, at `lib/aarch64/` in a package or named with `--fex-native-loader`.
+- `monado/macos-arm64` and `dxmt/macos-arm64` (`aarch64-unix/winemetal.so`) in the stack. `dxmt/windows-arm64ec` (`aarch64-windows/*.dll`) is optional.
+
+The bridge and DXMT variants list both builds. The Vulkan variant stays pinned to 26.3, because it replaces Wine's own modules built from that source. The Vulkan and OpenGL rows are offered only for the base tools. The foveation rows reach the FEX tools only when the arm64 `winemetal.so` is a foveation build. Use `--fex-build` and `--fex-tool` (repeatable) for another Preview build.
 
 ## Per game
 

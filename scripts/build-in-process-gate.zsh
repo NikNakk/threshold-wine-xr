@@ -47,6 +47,20 @@ clang -arch x86_64 -shared -D__WINESRC__ -D_WIN64 -DWINE_NO_LONG_TYPES -DWINE_UN
  -Wl,-install_name,@rpath/wineopenxr.so -Wl,-rpath,"${MWXR_NATIVE_LOADER:h}" \
  -Wl,-rpath,"${MWXR_WINE_RUNTIME}/lib/wine/x86_64-unix" \
  -o "${root}/x86_64-unix/wineopenxr.so"
+# FEX runners (CrossOver Preview) run Wine as arm64 and FEX emulates the x86_64 PE half, so
+# only the native module needs a second build, against that runner's arm64 ntdll.so.
+if [[ -n ${MWXR_WINE_RUNTIME_ARM64:-} ]]; then
+ : ${MWXR_NATIVE_LOADER_ARM64:?arm64 Khronos libopenxr_loader.dylib for the FEX build}
+ mkdir -p "${root}/aarch64-unix"
+ clang -arch arm64 -shared -D__WINESRC__ -D_WIN64 -DWINE_NO_LONG_TYPES -DWINE_UNIX_LIB "${inc[@]}" \
+  "${repo}/src/in_process/openxr.c" "${root}/generated/openxr_thunks.c" "${repo}/src/in_process/graphics_native.m" \
+  "${repo}/src/in_process/graphics_interop_native.m" \
+  -framework Metal -framework Foundation -framework CoreGraphics -framework ImageIO \
+  "${MWXR_NATIVE_LOADER_ARM64}" "${MWXR_WINE_RUNTIME_ARM64}/lib/wine/aarch64-unix/ntdll.so" \
+  -Wl,-install_name,@rpath/wineopenxr.so -Wl,-rpath,"${MWXR_NATIVE_LOADER_ARM64:h}" \
+  -Wl,-rpath,"${MWXR_WINE_RUNTIME_ARM64}/lib/wine/aarch64-unix" \
+  -o "${root}/aarch64-unix/wineopenxr.so"
+fi
 print "Built experimental D3D11/Vulkan-to-Metal runtime at ${root}."
 
 x86_64-w64-mingw32-gcc -I"${OPENXR_SOURCE_DIR}/include" \
