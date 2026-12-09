@@ -103,6 +103,22 @@ def make_manifest(version,commit,workflow_run,entries):
         version=version,commit=commit,built=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
         workflow_run=workflow_run,provides={'integration':'windows-steam',**{k+'_revision':v['revision'] for k,v in inputs.items()}},artifacts=entries)
 
+LAYER_FILES=('libVkLayer_txr_metal_interop.dylib','VkLayer_txr_metal_interop.json')
+
+def copy_layer(build,stage,platform):
+    # The Vulkan Metal interop layer for runners with an unmodified Wine
+    # (docs/vulkan-runner-independent.md). It needs only the system's frameworks.
+    arch,unix=UNIX_ARCHES[platform]
+    for name in LAYER_FILES:copy_file(Path(build)/unix/name,stage/'vulkan-layer'/name)
+    layer=stage/'vulkan-layer'/LAYER_FILES[0]
+    if subprocess.check_output(['lipo','-archs',str(layer)],text=True).strip()!=arch:
+        raise ValueError('Vulkan layer must be '+arch)
+    for row in subprocess.check_output(['otool','-L',str(layer)],text=True).splitlines()[2:]:
+        dependency=row.strip().split(' (compatibility')[0]
+        if not dependency.startswith(('/usr/lib/','/System/Library/')):
+            raise ValueError('Unexpected Vulkan layer dependency: '+dependency)
+    subprocess.run(['codesign','--force','--sign','-',str(layer)],check=True)
+
 def package(build,native_loader,native_loader_arm64,windows_loader,source_archives,version,commit,workflow_run,output):
     root=Path(__file__).resolve().parents[1]
     if not TOKEN.fullmatch(version):raise ValueError('Invalid version')
@@ -121,10 +137,12 @@ def package(build,native_loader,native_loader_arm64,windows_loader,source_archiv
                     for path in (root/folder).glob('*'):
                         if path.is_file() and path.suffix in ('.zsh','.py'):copy_file(path,stage/folder/path.name)
                 relocate_native(stage)
+                copy_layer(build,stage,platform)
             elif platform=='macos-arm64':
                 copy_file(Path(build)/'aarch64-unix/wineopenxr.so',stage/'aarch64-unix/wineopenxr.so')
                 copy_file(native_loader_arm64,stage/'lib/libopenxr_loader.dylib')
                 relocate_native(stage,platform)
+                copy_layer(build,stage,platform)
             else:
                 for name in ('wineopenxr.dll',):
                     copy_file(Path(build)/'x86_64-windows'/name,stage/'x86_64-windows'/name)

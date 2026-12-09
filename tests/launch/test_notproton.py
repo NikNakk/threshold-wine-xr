@@ -167,6 +167,96 @@ class NotProton(unittest.TestCase):
         self.assertEqual(env['VK_DRIVER_FILES'],str(out/'kosmickrisp/icd'/notproton.KK_ICD))
         self.assertEqual(values(row,'depends'),[notproton.PLUGIN])
 
+    def add_kosmickrisp(self):
+        kk=self.root/'kk'
+        driver=self.write(self.root/'kk-build','libvulkan_kosmickrisp.dylib')
+        self.write(kk,'lib/libvulkan.1.dylib',b'x86_64 loader')
+        self.write(kk,'icd/'+notproton.KK_ICD,json.dumps({'ICD':{'library_path':str(driver)}}).encode())
+        return kk
+
+    def test_vulkan_layer_needs_no_wine_build(self):
+        kk=self.add_kosmickrisp()
+        # A bridge without the layer still needs the Vulkan Wine build.
+        with self.assertRaisesRegex(ValueError,'Vulkan Wine'):self.prepare(kosmickrisp=kk)
+        for name in notproton.LAYER_FILES:self.write(self.bridge,'x86_64-unix/'+name)
+        zink=self.root/'zink'
+        for name in notproton.ZINK_DLLS:self.write(zink,name)
+        with self.assertRaisesRegex(ValueError,'Zink'):self.prepare(kosmickrisp=kk,zink=zink)
+        out=self.prepare(kosmickrisp=kk)
+        # The loader becomes the runner's libMoltenVK.dylib; no Wine module is replaced.
+        variants=records((out/'notproton/variants'/notproton.CONF_NAME).read_text())
+        self.assertNotIn(notproton.VULKAN_VARIANT,variants)
+        variant=variants[notproton.VULKAN_LAYER_VARIANT]
+        self.assertEqual((values(variant,'dst'),values(variant,'build')),(['lib/wine'],[notproton.DEFAULT_BUILD]))
+        files=sorted(str(p.relative_to(out/'variants/vulkan-layer')) for p in (out/'variants/vulkan-layer').rglob('*') if p.is_file())
+        self.assertEqual(files,['x86_64-unix/libMoltenVK.dylib'])
+        self.assertEqual((out/'variants/vulkan-layer/x86_64-unix/libMoltenVK.dylib').read_bytes(),b'x86_64 loader')
+        for name in notproton.LAYER_FILES:self.assertTrue((out/'vulkan-layer'/name).is_file(),name)
+        row=records((out/'notproton/plugins'/notproton.CONF_NAME).read_text())[notproton.PLUGIN+'_VULKAN']
+        env=dict(v.split('=',1) for v in values(row,'env'))
+        self.assertNotIn('MWXR_LIBVULKAN',env)
+        self.assertEqual(env['VK_DRIVER_FILES'],str(out/'kosmickrisp/icd'/notproton.KK_ICD))
+        self.assertEqual((env['VK_ADD_LAYER_PATH'],env['VK_INSTANCE_LAYERS']),(str(out/'vulkan-layer'),notproton.LAYER_NAME))
+        self.assertIn('unmodified Wine',values(row,'description')[0])
+        manifest=json.loads((out/'threshold-notproton.json').read_text())
+        self.assertEqual((manifest['vulkan'],manifest['vulkan_wine'],manifest['vulkan_layer']),(True,False,True))
+        # With the Vulkan Wine build too, both variants exist and the row keeps MWXR_LIBVULKAN.
+        wine=self.root/'vulkan-wine'
+        for name in notproton.VULKAN_WINE_FILES:self.write(wine,name,self.builtin if name.endswith('.dll') else b'fixture')
+        out=self.prepare_again(kosmickrisp=kk,vulkan_wine=wine,zink=zink)
+        variants=records((out/'notproton/variants'/notproton.CONF_NAME).read_text())
+        self.assertIn(notproton.VULKAN_VARIANT,variants);self.assertIn(notproton.VULKAN_LAYER_VARIANT,variants)
+        env=dict(v.split('=',1) for v in values(records((out/'notproton/plugins'/notproton.CONF_NAME).read_text())[notproton.PLUGIN+'_VULKAN'],'env'))
+        self.assertIn('MWXR_LIBVULKAN',env);self.assertIn('VK_INSTANCE_LAYERS',env)
+
+    @unittest.skipUnless(sys.platform=='darwin','needs clang and otool')
+    def test_kosmickrisp_libraries_beside_the_driver_travel_with_it(self):
+        build=self.root/'kk-build';build.mkdir()
+        helper=build/'1234-libthreshold_foveation.0.6.0.dylib'
+        subprocess.run(['clang','-dynamiclib','-x','c','-','-o',str(helper),'-Wl,-install_name,@loader_path/'+helper.name],
+                       input=b'int g(void){return 0;}',check=True)
+        driver=build/'libvulkan_kosmickrisp.dylib'
+        subprocess.run(['clang','-dynamiclib','-x','c','-','-x','none','-o',str(driver),str(helper)],
+                       input=b'int g(void); int f(void){return g();}',check=True)
+        kk=self.root/'kk'
+        self.write(kk,'lib/libvulkan.1.dylib')
+        self.write(kk,'icd/'+notproton.KK_ICD,json.dumps({'ICD':{'library_path':str(driver)}}).encode())
+        for name in notproton.LAYER_FILES:self.write(self.bridge,'x86_64-unix/'+name)
+        out=self.prepare(kosmickrisp=kk)
+        self.assertTrue((out/'kosmickrisp/lib'/helper.name).is_file())
+
+    @unittest.skipUnless(sys.platform=='darwin','needs clang and lipo')
+    def test_fex_tools_get_vulkan_through_the_layer_with_arm64_kosmickrisp(self):
+        def dylib(path,arch):
+            path.parent.mkdir(parents=True,exist_ok=True)
+            subprocess.run(['clang','-arch',arch,'-dynamiclib','-x','c','-','-o',str(path)],input=b'int f(void){return 0;}',check=True)
+            return path
+        self.add_fex()
+        kk=self.add_kosmickrisp()
+        dylib(self.bridge/'x86_64-unix'/notproton.LAYER_FILES[0],'x86_64')
+        dylib(self.bridge/'aarch64-unix'/notproton.LAYER_FILES[0],'arm64')
+        self.write(self.bridge,'x86_64-unix/'+notproton.LAYER_FILES[1])
+        package=self.root/'kk-arm64'
+        for name in ('libvulkan_kosmickrisp.dylib','libSPIRV-Tools.dylib'):self.write(package,'lib/'+name)
+        self.write(package,'lib/libvulkan.1.dylib',b'arm64 loader')
+        self.write(package,'share/vulkan/icd.d/kosmickrisp_mesa_icd.aarch64.json',
+                   json.dumps({'ICD':{'library_path':'../../../lib/libvulkan_kosmickrisp.dylib','api_version':'1.4.368'}}).encode())
+        with self.assertRaisesRegex(ValueError,'FEX'):self.prepare(kosmickrisp=kk,kosmickrisp_arm64=package)
+        out=self.prepare(fex=True,kosmickrisp=kk,kosmickrisp_arm64=package)
+        layer=out/'vulkan-layer'/notproton.LAYER_FILES[0]
+        self.assertEqual(set(subprocess.check_output(['lipo','-archs',str(layer)],text=True).split()),{'x86_64','arm64'})
+        self.assertEqual((out/'variants/vulkan-layer/aarch64-unix/libMoltenVK.dylib').read_bytes(),b'arm64 loader')
+        icd=json.loads((out/'kosmickrisp-arm64/icd'/notproton.KK_ICD_ARM64).read_text())
+        self.assertEqual(icd['ICD']['library_path'],'../lib/libvulkan_kosmickrisp.dylib')
+        self.assertTrue((out/'kosmickrisp-arm64/lib/libSPIRV-Tools.dylib').is_file())
+        variants=records((out/'notproton/variants'/notproton.CONF_NAME).read_text())
+        self.assertEqual(values(variants[notproton.VULKAN_LAYER_VARIANT],'build'),[notproton.DEFAULT_BUILD,notproton.DEFAULT_FEX_BUILD])
+        row=records((out/'notproton/plugins'/notproton.CONF_NAME).read_text())[notproton.PLUGIN+'_VULKAN']
+        self.assertEqual(values(row,'tools'),['notproton-26.3',*notproton.DEFAULT_FEX_TOOLS])
+        env=dict(v.split('=',1) for v in values(row,'env'))
+        self.assertEqual(env['VK_DRIVER_FILES'].split(':'),[str(out/'kosmickrisp/icd'/notproton.KK_ICD),
+                                                            str(out/'kosmickrisp-arm64/icd'/notproton.KK_ICD_ARM64)])
+
     def test_opengl_row_stages_zink_under_the_vulkan_row(self):
         wine=self.root/'vulkan-wine'
         for name in notproton.VULKAN_WINE_FILES:

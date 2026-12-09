@@ -71,12 +71,24 @@ For a NotProton build that supports the plugin `variants` field, prepare with `-
 
 ## Vulkan games
 
-A Vulkan game's images reach the runtime through KosmicKrisp, which can export Metal objects; CrossOver's MoltenVK cannot. [Vulkan without Wine patches](vulkan-runner-independent.md) records a route that needs no rebuilt Wine modules; NotProton does not install it yet. Prepare with `--vulkan-wine` and `--kosmickrisp` to add:
+A Vulkan game's images reach the runtime through KosmicKrisp, which imports Monado's Metal objects. Wine has to let that through, in one of two ways.
+
+**Unmodified Wine** ([Vulkan without Wine patches](vulkan-runner-independent.md)). Prepare with `--kosmickrisp` and a bridge that carries the Vulkan layer (`vulkan-layer` in its release, or `libVkLayer_txr_metal_interop.dylib` beside a development build's `wineopenxr.so`). This adds:
+
+- The **Threshold XR Vulkan (unmodified Wine)** variant: the Khronos loader as `x86_64-unix/libMoltenVK.dylib`, which win32u opens before CrossOver's MoltenVK. No Wine module is replaced, so it serves 26.3 and the Preview alike. In a runner with this variant, Vulkan works only with the Vulkan row below, which names the driver.
+- The layer, as one universal library with its manifest, in the composition's `vulkan-layer`.
+- KosmicKrisp in the composition, and a **Vulkan through KosmicKrisp** row that sets `VK_DRIVER_FILES`, `VK_ADD_LAYER_PATH` and `VK_INSTANCE_LAYERS=VK_LAYER_TXR_metal_interop`.
+
+With `--fex`, add `--kosmickrisp-arm64` (a KosmicKrisp `macos-arm64` package that also has `lib/libvulkan.1.dylib`) to serve the FEX tool too. The variant then also puts the arm64 loader in `aarch64-unix`, and `VK_DRIVER_FILES` lists both drivers; the loader skips the one of the other architecture.
+
+**Rebuilt Wine.** Prepare also with `--vulkan-wine` to add:
 
 - The **Threshold XR Vulkan** variant: `win32u.so`, `winemac.so`, `opengl32.so`, `winevulkan.so` and both `winevulkan.dll`, built together from the runner's own CrossOver source with only two changes. winevulkan exposes `VK_EXT_metal_objects` (`struct vulkan_device` grows, hence the set), and win32u loads the Vulkan library named by `MWXR_LIBVULKAN`, since CrossOver's `CX_LIBVULKAN` applies only with wined3d. They get CrossOver's search paths (`@loader_path/` and `lib64`). Like the others it is pinned to the build.
-- A copy of KosmicKrisp (the Khronos loader, the driver and a manifest naming it relatively) in the composition, and a **Vulkan through KosmicKrisp** plugin row that points `MWXR_LIBVULKAN` and `VK_DRIVER_FILES` at it.
+- `MWXR_LIBVULKAN` in the Vulkan row, naming KosmicKrisp's loader. Without the layer the row sets only that and `VK_DRIVER_FILES`.
 
-For a Vulkan game pick the Vulkan variant with the bridge variant, and turn on the OpenXR row and **Vulkan through KosmicKrisp**. An OpenVR game through xrizer also needs the DXMT variant and DXMT graphics: xrizer opens a short-lived D3D11 session before the game's first Vulkan frame, and only our DXMT can serve it. A native OpenXR Vulkan game needs neither. The Wine files come from `~/Code/wine-crossover/sources/wine-vulkan-variant` (branch `vulkan-metal-objects-26.3`), configured like the WoW64 build with CrossOver's library names (`libMoltenVK.dylib`, `libfreetype.dylib`) and stripped.
+This route serves only the 26.3 tool, and OpenGL through Zink still needs it. With both routes in one runner, the bridge uses the layer.
+
+For a Vulkan game pick a Vulkan variant with the bridge variant, and turn on the OpenXR row and **Vulkan through KosmicKrisp**. An OpenVR game through xrizer also needs the DXMT variant and DXMT graphics: xrizer opens a short-lived D3D11 session before the game's first Vulkan frame, and only our DXMT can serve it. A native OpenXR Vulkan game needs neither. The Wine files come from `~/Code/wine-crossover/sources/wine-vulkan-variant` (branch `vulkan-metal-objects-26.3`), configured like the WoW64 build with CrossOver's library names (`libMoltenVK.dylib`, `libfreetype.dylib`) and stripped.
 
 ## OpenGL games
 

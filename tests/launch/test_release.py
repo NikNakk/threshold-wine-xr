@@ -72,3 +72,25 @@ class Release(unittest.TestCase):
             (stage/'x86_64-unix').mkdir()
             (stage/'x86_64-unix/wineopenxr.so').write_bytes(binary.read_bytes())
             with self.assertRaisesRegex(ValueError,'x86_64'):package.relocate_native(stage)
+
+    @unittest.skipUnless(sys.platform=='darwin','needs clang, otool and codesign')
+    def test_vulkan_layer_ships_per_architecture_with_system_dependencies_only(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary)
+            def layer(arch,*extra):
+                build=root/('build-'+arch)
+                (build/'aarch64-unix').mkdir(parents=True,exist_ok=True); (build/'x86_64-unix').mkdir(exist_ok=True)
+                unix='aarch64-unix' if arch=='arm64' else 'x86_64-unix'
+                subprocess.run(['clang','-arch',arch,'-dynamiclib','-x','c','-','-x','none','-o',
+                                str(build/unix/package.LAYER_FILES[0]),*extra],input=b'int f(void){return 0;}',check=True)
+                (build/unix/package.LAYER_FILES[1]).write_text('{}')
+                return build
+            build=layer('arm64')
+            package.copy_layer(build,root/'arm64',"macos-arm64")
+            self.assertTrue((root/'arm64/vulkan-layer'/package.LAYER_FILES[1]).is_file())
+            # The wrong architecture, or a library outside the system, is refused.
+            with self.assertRaises(ValueError):package.copy_layer(build,root/'x86',"macos-x86_64")
+            other=root/'libother.dylib'
+            subprocess.run(['clang','-arch','x86_64','-dynamiclib','-x','c','-','-o',str(other)],input=b'int g(void){return 0;}',check=True)
+            build=layer('x86_64',str(other))
+            with self.assertRaisesRegex(ValueError,'dependency'):package.copy_layer(build,root/'x86b',"macos-x86_64")
