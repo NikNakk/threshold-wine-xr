@@ -14,7 +14,8 @@ import re
 import subprocess
 import tempfile
 
-SYMBOL=re.compile(r'_[A-Za-z_][A-Za-z0-9_]*\Z')
+# C names, and Objective-C class symbols such as _OBJC_CLASS_$_MacDrvEvent (quoted below).
+SYMBOL=re.compile(r'_[A-Za-z_][A-Za-z0-9_$.]*\Z')
 
 
 def exports(library):
@@ -33,10 +34,10 @@ def exports(library):
 def assembly(symbols):
     lines=['.text','.p2align 2']
     for name,data in symbols:
-        if not data:lines+=[f'.globl {name}',f'{name}:','  ret']
+        if not data:lines+=[f'.globl "{name}"',f'"{name}":','  ret']
     lines+=['.data','.p2align 3']
     for name,data in symbols:
-        if data:lines+=[f'.globl {name}',f'{name}:','  .quad 0']
+        if data:lines+=[f'.globl "{name}"',f'"{name}":','  .quad 0']
     return '\n'.join(lines)+'\n'
 
 
