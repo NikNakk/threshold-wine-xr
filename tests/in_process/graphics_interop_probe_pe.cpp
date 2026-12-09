@@ -12,12 +12,23 @@ extern "C" {
 #include "wine/unixlib.h"
 }
 #include <d3d11_4.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include "graphics_interop.h"
 #include "dxmt_native_interop.h"
 #include "graphics_interop_native.h"
 #include "graphics_interop_probe.h"
+
+// The bridge's messages go through its Unix side (openxr_loader.c), which the probe
+// does not link; the probe prints them with its own results.
+extern "C" void mw_log(const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    vprintf(format, args);
+    va_end(args);
+}
 
 static int32_t interop_call(void *params) { return WINE_UNIX_CALL(PROBE_NATIVE_INTEROP, params); }
 
