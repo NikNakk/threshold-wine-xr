@@ -64,7 +64,7 @@ static unsigned metal_device_count;
 // A registration is claimed by the one Vulkan object created with its token, and released
 // when that object is destroyed. Tokens are never reused within a process.
 enum { REG_TEXTURE = 1, REG_IOSURFACE, REG_EVENT };
-typedef struct { uint32_t token; int kind, claimed; id object; uint64_t handle; } Reg;
+typedef struct { uint32_t token; int kind, claimed; id object; VkDevice device; uint64_t handle; } Reg;
 static Reg regs[MAX_REGS];
 static uint32_t next_token = 1;
 
@@ -75,7 +75,7 @@ static uint32_t add_reg(int kind, id object, uint32_t token)
     if (!token && next_token <= TXR_INTEROP_V1_TOKEN_MAX) token = next_token++;
     int slot = -1;
     for (int i = 0; i < MAX_REGS && slot < 0; i++) if (!regs[i].token) slot = i;
-    if (slot >= 0 && token) regs[slot] = (Reg){token, kind, 0, object, 0};
+    if (slot >= 0 && token) regs[slot] = (Reg){token, kind, 0, object, VK_NULL_HANDLE, 0};
     pthread_mutex_unlock(&lock);
     return slot >= 0 ? token : 0;
 }
@@ -91,24 +91,25 @@ static id claim(uint32_t token, int kind)
     pthread_mutex_unlock(&lock);
     return object;
 }
-// After the create call: record the Vulkan handle, or unclaim on failure.
-static void settle(uint32_t token, int kind, uint64_t handle)
+// After the create call: record the Vulkan device and handle, or unclaim on failure.
+static void settle(uint32_t token, int kind, VkDevice device, uint64_t handle)
 {
     pthread_mutex_lock(&lock);
     for (int i = 0; i < MAX_REGS; i++)
         if (regs[i].token == token && regs[i].kind == kind) {
-            if (handle) regs[i].handle = handle; else regs[i].claimed = 0;
+            if (handle) { regs[i].device = device; regs[i].handle = handle; }
+            else { regs[i].claimed = 0; }
             break;
         }
     pthread_mutex_unlock(&lock);
 }
 // The Vulkan object is gone: drop its registration, returning the object for the self-test.
-static id release_handle(uint64_t handle, int kind, uint32_t *token)
+static id release_handle(VkDevice device, uint64_t handle, int kind, uint32_t *token)
 {
     id object = nil;
     pthread_mutex_lock(&lock);
     for (int i = 0; i < MAX_REGS; i++)
-        if (handle && regs[i].handle == handle && regs[i].kind == kind) {
+        if (handle && regs[i].device == device && regs[i].handle == handle && regs[i].kind == kind) {
             object = regs[i].object; *token = regs[i].token; regs[i] = (Reg){0}; break;
         }
     pthread_mutex_unlock(&lock);
@@ -250,7 +251,11 @@ static VKAPI_ATTR void VKAPI_CALL DestroyDevice(VkDevice device, const VkAllocat
     if (!device) return;
     Dev *d = dev_of(device);
     PFN_vkDestroyDevice destroy = d->destroy;
-    pthread_mutex_lock(&lock); d->key = NULL; d->mtl = nil; pthread_mutex_unlock(&lock);
+    pthread_mutex_lock(&lock);
+    d->key = NULL; d->mtl = nil;
+    for (int i = 0; i < MAX_REGS; i++)
+        if (regs[i].device == device) regs[i] = (Reg){0};
+    pthread_mutex_unlock(&lock);
     destroy(device, a);
 }
 
@@ -288,18 +293,33 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice device, const VkImage
             why = "IOSurface does not match the image";
     }
     if (why) {
-        if (object) settle(token, kind, 0);
+        if (object) settle(token, kind, device, 0);
         fprintf(stderr, "txr-layer: image token %u refused: %s\n", token, why);
         return VK_ERROR_INVALID_EXTERNAL_HANDLE;
     }
-    // Strip the marker for the call: with nothing else in the list, unlink it, as the
-    // device need not support format lists. The caller's chain is restored afterwards.
+    // Strip the marker for the call without mutating caller structs in the standard case
+    // where the format list sits at the head of ci->pNext. With nothing else in the list,
+    // unlink it, as the device need not support format lists.
     VkImportMetalTextureInfoEXT texture = {VK_STRUCTURE_TYPE_IMPORT_METAL_TEXTURE_INFO_EXT};
     VkImportMetalIOSurfaceInfoEXT surface = {VK_STRUCTURE_TYPE_IMPORT_METAL_IO_SURFACE_INFO_EXT};
+    VkImageFormatListCreateInfo list_copy = *list;
     VkImageCreateInfo copy = *ci;
     VkBaseOutStructure *unlinked = list->viewFormatCount == 2 ? (VkBaseOutStructure *)list : NULL;
-    if (unlinked) { if (before) before->pNext = unlinked->pNext; else copy.pNext = unlinked->pNext; }
-    else list->viewFormatCount -= 2;
+    int mutated = 0;
+    if (!before) {
+        if (unlinked) {
+            copy.pNext = unlinked->pNext;
+        } else {
+            list_copy.viewFormatCount -= 2;
+            copy.pNext = &list_copy;
+        }
+    } else if (unlinked) {
+        before->pNext = unlinked->pNext;
+        mutated = 1;
+    } else {
+        list->viewFormatCount -= 2;
+        mutated = 1;
+    }
     if (kind == REG_TEXTURE) {
         texture.pNext = copy.pNext; texture.plane = VK_IMAGE_ASPECT_PLANE_0_BIT;
         texture.mtlTexture = object; copy.pNext = &texture;
@@ -307,9 +327,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice device, const VkImage
         surface.pNext = copy.pNext; surface.ioSurface = (__bridge IOSurfaceRef)object; copy.pNext = &surface;
     }
     VkResult r = d->create_image(device, &copy, a, out);
-    if (unlinked) { if (before) before->pNext = unlinked; }
-    else list->viewFormatCount += 2;
-    settle(token, kind, r ? 0 : (uint64_t)*out);
+    if (mutated) {
+        if (unlinked) before->pNext = unlinked;
+        else list->viewFormatCount += 2;
+    }
+    settle(token, kind, device, r ? 0 : (uint64_t)*out);
     if (verbose)
         fprintf(stderr, "txr-layer: image token %u %ux%ux%u -> %s %s (r=%d)\n", token, ci->extent.width, ci->extent.height,
                 ci->arrayLayers, r ? "failed to import" : "imported", kind == REG_TEXTURE ? "MTLTexture" : "IOSurface", r);
@@ -320,8 +342,8 @@ static VKAPI_ATTR void VKAPI_CALL DestroyImage(VkDevice device, VkImage image, c
     Dev *d = dev_of(device);
     d->destroy_image(device, image, a);
     uint32_t token = 0;
-    id object = release_handle((uint64_t)image, REG_TEXTURE, &token);
-    if (!object && (object = release_handle((uint64_t)image, REG_IOSURFACE, &token)) && selftest) {
+    id object = release_handle(device, (uint64_t)image, REG_TEXTURE, &token);
+    if (!object && (object = release_handle(device, (uint64_t)image, REG_IOSURFACE, &token)) && selftest) {
         // Verification only: what the GPU wrote, read after the application's own wait.
         IOSurfaceRef s = (__bridge IOSurfaceRef)object;
         IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL);
@@ -336,9 +358,10 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateSemaphore(VkDevice device, const VkS
                                                       const VkAllocationCallbacks *a, VkSemaphore *out)
 {
     Dev *d = dev_of(device);
+    VkBaseOutStructure *before = NULL;
     VkSemaphoreTypeCreateInfo *type = NULL;
-    for (VkBaseOutStructure *s = (VkBaseOutStructure *)ci->pNext; s; s = s->pNext)
-        if (s->sType == VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO) type = (VkSemaphoreTypeCreateInfo *)s;
+    for (VkBaseOutStructure *prev = NULL, *s = (VkBaseOutStructure *)ci->pNext; s; prev = s, s = s->pNext)
+        if (s->sType == VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO) { type = (VkSemaphoreTypeCreateInfo *)s; before = prev; }
     if (!type || type->semaphoreType != VK_SEMAPHORE_TYPE_TIMELINE ||
         (type->initialValue & TXR_INTEROP_V1_SEMAPHORE_MASK) != TXR_INTEROP_V1_SEMAPHORE_MAGIC)
         return d->create_sem(device, ci, a, out);
@@ -346,20 +369,27 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateSemaphore(VkDevice device, const VkS
     if (selftest && d->mtl) add_reg(REG_EVENT, [d->mtl newSharedEvent], token);
     id<MTLSharedEvent> event = claim(token, REG_EVENT);
     if (!event || !d->metal) {
-        if (event) settle(token, REG_EVENT, 0);
+        if (event) settle(token, REG_EVENT, device, 0);
         fprintf(stderr, "txr-layer: semaphore token %u refused: %s\n", token, event ? "no VK_EXT_metal_objects" : "no registration");
         return VK_ERROR_INVALID_EXTERNAL_HANDLE;
     }
-    // The semaphore continues the event's own count.
-    VkImportMetalSharedEventInfoEXT import = {VK_STRUCTURE_TYPE_IMPORT_METAL_SHARED_EVENT_INFO_EXT, (void *)ci->pNext,
-                                              event};
+    // The semaphore continues the event's own count; copy type on the stack when it heads
+    // ci->pNext so we do not mutate the caller's const chain.
+    VkSemaphoreTypeCreateInfo type_copy = *type;
+    VkImportMetalSharedEventInfoEXT import = {VK_STRUCTURE_TYPE_IMPORT_METAL_SHARED_EVENT_INFO_EXT, NULL, event};
     uint64_t saved = type->initialValue;
-    type->initialValue = event.signaledValue;
+    if (!before) {
+        type_copy.initialValue = event.signaledValue;
+        import.pNext = &type_copy;
+    } else {
+        type->initialValue = event.signaledValue;
+        import.pNext = (void *)ci->pNext;
+    }
     VkSemaphoreCreateInfo copy = *ci;
     copy.pNext = &import;
     VkResult r = d->create_sem(device, &copy, a, out);
-    type->initialValue = saved;
-    settle(token, REG_EVENT, r ? 0 : (uint64_t)*out);
+    if (before) type->initialValue = saved;
+    settle(token, REG_EVENT, device, r ? 0 : (uint64_t)*out);
     if (verbose)
         fprintf(stderr, "txr-layer: semaphore token %u -> %s MTLSharedEvent (r=%d)\n", token, r ? "failed to import" : "imported", r);
     return r;
@@ -369,7 +399,7 @@ static VKAPI_ATTR void VKAPI_CALL DestroySemaphore(VkDevice device, VkSemaphore 
     Dev *d = dev_of(device);
     d->destroy_sem(device, semaphore, a);
     uint32_t token = 0;
-    id<MTLSharedEvent> event = release_handle((uint64_t)semaphore, REG_EVENT, &token);
+    id<MTLSharedEvent> event = release_handle(device, (uint64_t)semaphore, REG_EVENT, &token);
     if (event && selftest)
         fprintf(stderr, "txr-layer: selftest event token %u signaledValue=%llu\n", token, (unsigned long long)event.signaledValue);
 }
