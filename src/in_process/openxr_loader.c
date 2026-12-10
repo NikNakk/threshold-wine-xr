@@ -92,6 +92,11 @@ XrResult WINAPI xrGetInstanceProcAddr(XrInstance instance, const char *name, PFN
         *fn = (PFN_xrVoidFunction)xrGetD3D11GraphicsRequirementsKHR;
         return XR_SUCCESS;
     }
+    if (!strcmp(name, "xrGetD3D12GraphicsRequirementsKHR")) {
+        if (!instance || !wine_instance_from_handle(instance)->d3d12_enabled) return XR_ERROR_FUNCTION_UNSUPPORTED;
+        *fn = (PFN_xrVoidFunction)xrGetD3D12GraphicsRequirementsKHR;
+        return XR_SUCCESS;
+    }
     if (!strcmp(name, "xrGetDisplayDistortionPropertiesMNDX") || !strcmp(name, "xrComputeDisplayDistortionMNDX")) {
         // Experimental Monado extension, passed through by mw_display_distortion_call.
         if (!instance || !wine_instance_from_handle(instance)->display_distortion_enabled)

@@ -21,7 +21,8 @@ class LaunchTests(unittest.TestCase):
             'if sys.argv[1:2] == ["winepath"]: print("Z:" + sys.argv[-1].replace("/", chr(92)))\n'
             'with open(os.environ["TEST_CALLS"], "a") as f: f.write(json.dumps({"args":sys.argv[1:],'
             '"prefix":os.environ.get("WINEPREFIX"),"redirect":os.environ.get("MWXR_LSTEAMCLIENT"),'
-            '"injection":os.environ.get("DYLD_INSERT_LIBRARIES")}) + "\\n")\n')
+            '"injection":os.environ.get("DYLD_INSERT_LIBRARIES"),'
+            '"vulkan":os.environ.get("MWXR_LIBVULKAN"),"icd":os.environ.get("VK_DRIVER_FILES")}) + "\\n")\n')
         fake.chmod(0o755)
         self.prefix = self.base / 'Windows prefix'
         self.log = self.base / 'calls.jsonl'
@@ -87,6 +88,18 @@ class LaunchTests(unittest.TestCase):
         manifest=json.loads((self.prefix/'drive_c/openxr/wineopenxr64.json').read_text())
         self.assertEqual(manifest['runtime']['library_path'],'C:\\windows\\system32\\wineopenxr.dll')
         self.assertEqual((self.prefix/'drive_c/windows/system32/wineopenxr.dll').read_bytes(),b'')
+
+        kk = self.base / 'KosmicKrisp root'
+        loader = kk / 'lib/libvulkan.1.dylib'
+        icd = kk / 'icd/kosmickrisp_x86_64.json'
+        for path in (loader, icd):
+            path.parent.mkdir(parents=True)
+            path.touch()
+        self.env.update(MWXR_VULKAN='kosmickrisp', MWXR_KK_ROOT=str(kk))
+        result = self.run_script('run-in-process-openxr.zsh', 'probe.exe', '--d3d12')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls()[-1]['vulkan'], str(loader))
+        self.assertEqual(self.calls()[-1]['icd'], str(icd))
 
     def test_openvr_routes_through_xrizer_and_writes_valid_registry(self):
         build=self.base/'Bridge build'

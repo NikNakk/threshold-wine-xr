@@ -1,0 +1,180 @@
+--- a/src/kosmickrisp/vulkan/kk_query_pool.c
++++ b/src/kosmickrisp/vulkan/kk_query_pool.c
+@@ -23,6 +23,8 @@
+ 
+ #include "kosmickrisp/bridge/mtl_bridge.h"
+ 
++#define KK_TIMESTAMP_COUNTERS_PER_HEAP 4096u
++
+ struct kk_query_report {
+    uint64_t value;
+ };
+@@ -136,6 +138,51 @@
+    }
+ }
+ 
++static uint32_t
++kk_timestamp_heap_count(const struct kk_query_pool *pool)
++{
++   return 1 + (pool->vk.query_count - 1) / KK_TIMESTAMP_COUNTERS_PER_HEAP;
++}
++
++static void
++kk_destroy_timestamp_heaps(struct kk_device *dev, struct kk_query_pool *pool,
++                           const VkAllocationCallbacks *allocator)
++{
++   if (!pool->ts.heaps)
++      return;
++
++   for (uint32_t i = 0; i < kk_timestamp_heap_count(pool); ++i) {
++      if (pool->ts.heaps[i])
++         mtl_release(pool->ts.heaps[i]);
++   }
++   vk_free2(&dev->vk.alloc, allocator, pool->ts.heaps);
++}
++
++static VkResult
++kk_create_timestamp_heaps(struct kk_device *dev, struct kk_query_pool *pool,
++                          const VkAllocationCallbacks *allocator)
++{
++   uint32_t heap_count = kk_timestamp_heap_count(pool);
++   pool->ts.heaps = vk_zalloc2(&dev->vk.alloc, allocator,
++                              heap_count * sizeof(*pool->ts.heaps),
++                              alignof(mtl_counter_heap *),
++                              VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
++   if (!pool->ts.heaps)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++
++   uint32_t remaining = pool->vk.query_count;
++   for (uint32_t i = 0; i < heap_count; ++i) {
++      uint32_t count = MIN2(remaining, KK_TIMESTAMP_COUNTERS_PER_HEAP);
++      pool->ts.heaps[i] = mtl_new_timestamp_counter_heap(dev->mtl_handle, count);
++      if (!pool->ts.heaps[i])
++         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++
++      remaining -= count;
++   }
++
++   return VK_SUCCESS;
++}
++
+ VKAPI_ATTR VkResult VKAPI_CALL
+ kk_CreateQueryPool(VkDevice device, const VkQueryPoolCreateInfo *pCreateInfo,
+                    const VkAllocationCallbacks *pAllocator,
+@@ -153,6 +200,12 @@
+    /* VUID-VkQueryPoolCreateInfo-queryCount-02763: queryCount must be greater
+     * than 0 */
+    assert(pool->vk.query_count > 0);
++
++   if (kk_pool_is_ts(pool) &&
++       pool->vk.query_count > UINT32_MAX / sizeof(struct kk_query_report)) {
++      vk_query_pool_destroy(&dev->vk, pAllocator, &pool->vk);
++      return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++   }
+ 
+    /* We place the availability, then index, and then data (if in this buffer).
+     * Timestamp pools carry availability in the report itself, so they need no
+@@ -231,13 +284,10 @@
+       }
+    } else if (kk_pool_is_ts(pool) &&
+               !debug_get_bool_option("KK_CAPTURE_NO_TIMESTAMPS", false)) {
+-      /* Timestamps are sampled into a Metal counter heap (one entry per query)
+-       * and resolved into `bo` after the GPU writes them. */
+-      pool->ts.heap =
+-         mtl_new_timestamp_counter_heap(dev->mtl_handle, pool->vk.query_count);
+-      if (pool->ts.heap == NULL) {
++      result = kk_create_timestamp_heaps(dev, pool, pAllocator);
++      if (result != VK_SUCCESS) {
+          kk_DestroyQueryPool(device, kk_query_pool_to_handle(pool), pAllocator);
+-         return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++         return vk_error(dev, result);
+       }
+    }
+ 
+@@ -265,8 +315,7 @@
+          kk_query_table_remove(dev, &dev->occlusion_queries, remap_index[i]);
+       }
+    } else if (kk_pool_is_ts(pool)) {
+-      if (pool->ts.heap)
+-         mtl_release(pool->ts.heap);
++      kk_destroy_timestamp_heaps(dev, pool, pAllocator);
+    }
+ 
+    kk_destroy_bo(dev, pool->bo);
+@@ -398,7 +447,7 @@
+    VK_FROM_HANDLE(kk_query_pool, pool, queryPool);
+    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+    assert(kk_pool_is_ts(pool));
+-   if (!pool->ts.heap) {
++   if (!pool->ts.heaps) {
+       if (!debug_get_bool_option("KK_CAPTURE_STUB_TIMESTAMPS", false)) {
+          mesa_loge("kk-capture: timestamp command used while timestamps disabled");
+          vk_command_buffer_set_error(&cmd->vk, VK_ERROR_FEATURE_NOT_PRESENT);
+@@ -418,7 +467,8 @@
+    enum mtl_render_stages mtl_stage =
+       kk_pipeline_stages_to_mtl_render_stage(stage);
+ 
+-   uint32_t heap_index = query;
++   mtl_counter_heap *heap = pool->ts.heaps[query / KK_TIMESTAMP_COUNTERS_PER_HEAP];
++   uint32_t heap_index = query % KK_TIMESTAMP_COUNTERS_PER_HEAP;
+ 
+    if (cmd->metal.render) {
+       /* If we've already issued a timestamp write for a render stage, reuse it
+@@ -427,7 +477,7 @@
+       bool reused = false;
+       util_dynarray_foreach(&cmd->ts_stage_map, struct kk_ts_stage_entry,
+                             entry) {
+-         if (entry->stage == mtl_stage && entry->heap == pool->ts.heap) {
++         if (entry->stage == mtl_stage && entry->heap == heap) {
+             heap_index = entry->index;
+             reused = true;
+             break;
+@@ -435,13 +485,13 @@
+       }
+ 
+       if (!reused) {
+-         struct kk_ts_stage_entry entry = {.heap = pool->ts.heap,
++         struct kk_ts_stage_entry entry = {.heap = heap,
+                                            .stage = mtl_stage,
+-                                           .index = query};
++                                           .index = heap_index};
+          util_dynarray_append(&cmd->ts_stage_map, entry);
+ 
+-         mtl_render_write_timestamp(cmd->metal.render, mtl_stage, pool->ts.heap,
+-                                    query);
++         mtl_render_write_timestamp(cmd->metal.render, mtl_stage, heap,
++                                    heap_index);
+       }
+    } else {
+       /* compute encoder active or nothing active. If the latter, the write will
+@@ -453,14 +503,14 @@
+                       kk_query_report_addr(dev, pool, query),
+                       (uint32_t)LIBKK_QUERY_UNAVAILABLE);
+ 
+-      mtl_compute_write_timestamp(cmd->metal.compute, pool->ts.heap, query);
++      mtl_compute_write_timestamp(cmd->metal.compute, heap, heap_index);
+    }
+ 
+    /* Resolve the Metal timestamp value to all multiview query indices so that
+     * they all become available. */
+    for (uint32_t i = 0; i < count; i++) {
+       struct kk_ts_resolve resolve = {
+-         .heap = pool->ts.heap,
++         .heap = heap,
+          .index = heap_index,
+          .dst_addr = kk_query_report_addr(dev, pool, query + i),
+       };
+--- a/src/kosmickrisp/vulkan/kk_query_pool.h
++++ b/src/kosmickrisp/vulkan/kk_query_pool.h
+@@ -13,10 +13,7 @@
+ #include "vulkan/runtime/vk_query_pool.h"
+ 
+ struct kk_ts_state {
+-   /* Metal 4 counter heap backing VK_QUERY_TYPE_TIMESTAMP pools. Timestamps are
+-    * sampled into this heap and later resolved into `bo` (see kk_query_pool.c).
+-    * NULL for non-timestamp pools. */
+-   mtl_counter_heap *heap;
++   mtl_counter_heap **heaps;
+ };
+ 
+ struct kk_oq_state {

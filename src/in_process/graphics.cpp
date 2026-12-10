@@ -102,6 +102,17 @@ static wine_XrSession *active_session;
 static XrResult call_result(NTSTATUS status, XrResult result) { return status ? XR_ERROR_RUNTIME_FAILURE : result; }
 static int32_t native_graphics_call(void *params) { return UNIX_CALL(mw_graphics_native, params); }
 static const GraphicsNativeHost native_host = {native_graphics_call};
+HRESULT mw_dxgi_default_adapter_luid(LUID *luid)
+{
+    IDXGIFactory1 *factory = nullptr; IDXGIAdapter1 *adapter = nullptr;
+    HRESULT hr = CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&factory);
+    if (SUCCEEDED(hr)) hr = factory->EnumAdapters1(0, &adapter);
+    DXGI_ADAPTER_DESC1 desc = {};
+    if (SUCCEEDED(hr)) hr = adapter->GetDesc1(&desc);
+    if (adapter) adapter->Release(); if (factory) factory->Release();
+    if (SUCCEEDED(hr)) *luid = desc.AdapterLuid;
+    return hr;
+}
 extern "C" XrResult WINAPI xrGetD3D11GraphicsRequirementsKHR(XrInstance instance, XrSystemId system,
                                                            XrGraphicsRequirementsD3D11KHR *requirements)
 {
@@ -113,14 +124,7 @@ extern "C" XrResult WINAPI xrGetD3D11GraphicsRequirementsKHR(XrInstance instance
     if (XR_FAILED(result)) return result;
     // The translation layer's default hardware adapter must match the native
     // Metal device at session creation; that check is mandatory, not a fallback.
-    IDXGIFactory1 *factory = nullptr; IDXGIAdapter1 *adapter = nullptr;
-    HRESULT hr = CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&factory);
-    if (SUCCEEDED(hr)) hr = factory->EnumAdapters1(0, &adapter);
-    DXGI_ADAPTER_DESC1 desc = {};
-    if (SUCCEEDED(hr)) hr = adapter->GetDesc1(&desc);
-    if (adapter) adapter->Release(); if (factory) factory->Release();
-    if (FAILED(hr)) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
-    requirements->adapterLuid = desc.AdapterLuid;
+    if (FAILED(mw_dxgi_default_adapter_luid(&requirements->adapterLuid))) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
     requirements->minFeatureLevel = D3D_FEATURE_LEVEL_11_0;
     return XR_SUCCESS;
 }
@@ -138,8 +142,11 @@ extern "C" XrResult WINAPI xrCreateSession(XrInstance instance, const XrSessionC
     if (active_session) return XR_ERROR_LIMIT_REACHED;
     wine_XrInstance *parent = wine_instance_from_handle(instance);
     const auto *base_binding = (const XrBaseInStructure *)info->next;
-    if (base_binding && base_binding->type == XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR) {
-        XrResult result = mw_vk_create_session(instance, info, session);
+    if (base_binding && (base_binding->type == XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR ||
+                         base_binding->type == XR_TYPE_GRAPHICS_BINDING_D3D12_KHR)) {
+        XrResult result = base_binding->type == XR_TYPE_GRAPHICS_BINDING_D3D12_KHR
+            ? mw_d3d12_create_session(instance, info, session)
+            : mw_vk_create_session(instance, info, session);
         if (XR_SUCCEEDED(result)) active_session = wine_session_from_handle(*session);
         return result;
     }
@@ -188,7 +195,7 @@ extern "C" XrResult WINAPI xrCreateSession(XrInstance instance, const XrSessionC
 }
 extern "C" XrResult WINAPI xrCreateSwapchain(XrSession session, const XrSwapchainCreateInfo *info, XrSwapchain *swapchain)
 {
-    if (wine_session_from_handle(session)->vulkan) return mw_vk_create_swapchain(session, info, swapchain);
+    if (wine_session_from_handle(session)->graphics_api) return mw_vk_create_swapchain(session, info, swapchain);
     if (!info || !swapchain || info->type != XR_TYPE_SWAPCHAIN_CREATE_INFO) return XR_ERROR_VALIDATION_FAILURE;
     *swapchain = XR_NULL_HANDLE;
     if (info->next && wine_session_from_handle(session)->instance->foveation_d3d11_enabled && info->arraySize != 1)
@@ -213,7 +220,7 @@ extern "C" XrResult WINAPI xrCreateSwapchain(XrSession session, const XrSwapchai
 extern "C" XrResult WINAPI xrEnumerateSwapchainImages(XrSwapchain swapchain, uint32_t capacity,
     uint32_t *count, XrSwapchainImageBaseHeader *images)
 {
-    if (wine_swapchain_from_handle(swapchain)->session->vulkan) return mw_vk_enumerate_images(swapchain, capacity, count, images);
+    if (wine_swapchain_from_handle(swapchain)->session->graphics_api) return mw_vk_enumerate_images(swapchain, capacity, count, images);
     if (!count || (capacity && !images)) return XR_ERROR_VALIDATION_FAILURE;
     wine_XrSwapchain *wrapper = wine_swapchain_from_handle(swapchain);
     auto *state = (SwapState *)wrapper->graphics;
@@ -278,7 +285,7 @@ extern "C" __declspec(dllexport) XrResult WINAPI MWXRProbeSwapchainImage(
 {
     if (!swapchain || !device || !texture) return XR_ERROR_VALIDATION_FAILURE;
     auto *wrapper = wine_swapchain_from_handle(swapchain);
-    if (wrapper->session->vulkan) return XR_ERROR_FUNCTION_UNSUPPORTED;
+    if (wrapper->session->graphics_api) return XR_ERROR_FUNCTION_UNSUPPORTED;
     auto *state = (SwapState *)wrapper->graphics;
     if (!state->metal || index >= state->count) return XR_ERROR_INDEX_OUT_OF_RANGE;
     *device = (UINT64)wrapper->session->metal_device;
@@ -287,7 +294,7 @@ extern "C" __declspec(dllexport) XrResult WINAPI MWXRProbeSwapchainImage(
 }
 extern "C" XrResult WINAPI xrDestroySwapchain(XrSwapchain swapchain)
 {
-    if (wine_swapchain_from_handle(swapchain)->session->vulkan) return mw_vk_destroy_swapchain(swapchain);
+    if (wine_swapchain_from_handle(swapchain)->session->graphics_api) return mw_vk_destroy_swapchain(swapchain);
     wine_XrSwapchain *wrapper = wine_swapchain_from_handle(swapchain);
     auto *state = (SwapState *)wrapper->graphics;
     struct xrDestroySwapchain_params params = {swapchain};
@@ -312,7 +319,7 @@ extern "C" XrResult WINAPI xrDestroySwapchain(XrSwapchain swapchain)
 }
 extern "C" XrResult WINAPI xrDestroySession(XrSession session)
 {
-    if (wine_session_from_handle(session)->vulkan) {
+    if (wine_session_from_handle(session)->graphics_api) {
         XrResult result = mw_vk_destroy_session(session);
         if (XR_SUCCEEDED(result)) active_session = nullptr;
         return result;
@@ -339,7 +346,7 @@ extern "C" XrResult mw_pe_cleanup_instance(wine_XrInstance *instance)
 extern "C" XrResult WINAPI xrAcquireSwapchainImage(XrSwapchain swapchain, const XrSwapchainImageAcquireInfo *info,
                                                    uint32_t *index)
 {
-    if (wine_swapchain_from_handle(swapchain)->session->vulkan) return mw_vk_acquire(swapchain, info, index);
+    if (wine_swapchain_from_handle(swapchain)->session->graphics_api) return mw_vk_acquire(swapchain, info, index);
     auto *wrapper = wine_swapchain_from_handle(swapchain);
     auto *state = (SwapState *)wrapper->graphics;
     struct xrAcquireSwapchainImage_params params = {swapchain, info, index};
@@ -409,7 +416,7 @@ extern "C" XrResult WINAPI xrAcquireSwapchainImage(XrSwapchain swapchain, const 
 }
 extern "C" XrResult WINAPI xrReleaseSwapchainImage(XrSwapchain swapchain, const XrSwapchainImageReleaseInfo *info)
 {
-    if (wine_swapchain_from_handle(swapchain)->session->vulkan) return mw_vk_release(swapchain, info);
+    if (wine_swapchain_from_handle(swapchain)->session->graphics_api) return mw_vk_release(swapchain, info);
     auto *wrapper = wine_swapchain_from_handle(swapchain);
     auto *session = wrapper->session; auto *state = (SessionState *)session->graphics;
     EnterCriticalSection(&state->release_lock);
@@ -453,7 +460,7 @@ extern "C" XrResult WINAPI xrReleaseSwapchainImage(XrSwapchain swapchain, const 
 }
 extern "C" XrResult WINAPI xrWaitSwapchainImage(XrSwapchain swapchain, const XrSwapchainImageWaitInfo *info)
 {
-    if (wine_swapchain_from_handle(swapchain)->session->vulkan) return mw_vk_wait(swapchain, info);
+    if (wine_swapchain_from_handle(swapchain)->session->graphics_api) return mw_vk_wait(swapchain, info);
     struct xrWaitSwapchainImage_params params = {swapchain, info};
     NTSTATUS status = UNIX_CALL(xrWaitSwapchainImage, &params);
     XrResult result = call_result(status, params.result);
@@ -578,7 +585,7 @@ extern "C" XrResult WINAPI xrEndFrame(XrSession session, const XrFrameEndInfo *i
         // higher of the two eyes' rates.
         if (first_projection) {
             first_projection = false;
-            auto *gaze = wine_session_from_handle(session)->vulkan ? nullptr : (SessionState *)wine_session_from_handle(session)->graphics;
+            auto *gaze = wine_session_from_handle(session)->graphics_api ? nullptr : (SessionState *)wine_session_from_handle(session)->graphics;
             const XrSwapchain left = projection.views[0].subImage.swapchain, right = projection.views[1].subImage.swapchain;
             if (gaze && projection.viewCount == 2 && left && left == right) {
                 gaze->gaze_swapchain = left;
@@ -601,7 +608,7 @@ extern "C" XrResult WINAPI xrEndFrame(XrSession session, const XrFrameEndInfo *i
                     gaze->gaze_rects[i] = projection.views[0].subImage.imageRect; gaze->gaze_fovs[i] = projection.views[i].fov;
                 }
             }
-            if (wine_session_from_handle(session)->vulkan) mw_vk_note_projection(session, &projection);
+            if (wine_session_from_handle(session)->graphics_api) mw_vk_note_projection(session, &projection);
         }
         for (unsigned i = 0; i < projection.viewCount; ++i) {
             views[l][i] = projection.views[i];
@@ -616,7 +623,7 @@ extern "C" XrResult WINAPI xrEndFrame(XrSession session, const XrFrameEndInfo *i
     NTSTATUS status = UNIX_CALL(xrEndFrame, &params);
     XrResult result = call_result(status, params.result);
     // After the frame is submitted, as Present marks its boundary.
-    if (XR_SUCCEEDED(result) && !wine_session_from_handle(session)->vulkan) {
+    if (XR_SUCCEEDED(result) && !wine_session_from_handle(session)->graphics_api) {
         auto *state = (SessionState *)wine_session_from_handle(session)->graphics;
         if (state && state->interop) state->interop->end_frame();
     }

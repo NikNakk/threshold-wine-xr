@@ -16,7 +16,14 @@ static pthread_mutex_t instance_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 NTSTATUS init_openxr(void *args)
 {
-    const char *manifest = getenv("MWXR_NATIVE_RUNTIME_JSON");
+    const char *manifest = NULL;
+#ifdef __aarch64__
+    // Under FEX the native side is arm64 and needs an arm64 runtime client. One prefix
+    // environment serves both runners, so each architecture reads its own variable.
+    manifest = getenv("MWXR_NATIVE_RUNTIME_JSON_ARM64");
+    if (!manifest || !manifest[0])
+#endif
+    manifest = getenv("MWXR_NATIVE_RUNTIME_JSON");
     if (manifest && manifest[0] && setenv("XR_RUNTIME_JSON", manifest, 1)) return STATUS_UNSUCCESSFUL;
     fprintf(stderr, "wineopenxr: in-process native loader, pid=%d, D3D11/Vulkan to Metal, direct objects required\n", getpid());
     return STATUS_SUCCESS;
@@ -65,6 +72,12 @@ static int foveation_d3d11_available(void)
            native_extension_present("XR_FB_swapchain_update_state");
 }
 
+static int d3d12_requested(void)
+{
+    const char *value = getenv("MWXR_D3D12");
+    return value && !strcmp(value, "1");
+}
+
 XrResult wine_xrCreateInstance(const XrInstanceCreateInfo *info, XrInstance *instance, void *wrapper_ptr)
 {
     pthread_mutex_lock(&instance_mutex);
@@ -83,6 +96,8 @@ XrResult wine_xrCreateInstance(const XrInstanceCreateInfo *info, XrInstance *ins
         const char *name = info->enabledExtensionNames[i];
         if (!strcmp(name, XR_KHR_D3D11_ENABLE_EXTENSION_NAME)) {
             wrapper->d3d11_enabled = 1;
+        } else if (!strcmp(name, XR_KHR_D3D12_ENABLE_EXTENSION_NAME) && d3d12_requested()) {
+            wrapper->d3d12_enabled = 1;
         } else if (!strcmp(name, XR_KHR_VULKAN_ENABLE_EXTENSION_NAME)) {
             wrapper->vulkan_enabled = 1;
         } else if (!strcmp(name, XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME)) {
@@ -122,7 +137,8 @@ XrResult wine_xrCreateInstance(const XrInstanceCreateInfo *info, XrInstance *ins
     }
     const char *native_names[16];
     uint32_t native_count = 0;
-    if (wrapper->d3d11_enabled || wrapper->vulkan_enabled || wrapper->vulkan2_enabled) native_names[native_count++] = XR_KHR_METAL_ENABLE_EXTENSION_NAME;
+    if (wrapper->d3d11_enabled || wrapper->d3d12_enabled || wrapper->vulkan_enabled || wrapper->vulkan2_enabled)
+        native_names[native_count++] = XR_KHR_METAL_ENABLE_EXTENSION_NAME;
     if (wrapper->win32_time_enabled) native_names[native_count++] = native_timespec_extension;
     if (wrapper->display_distortion_enabled) native_names[native_count++] = display_distortion_extension;
     if (wrapper->refresh_rate_enabled) native_names[native_count++] = refresh_rate_extension;
@@ -231,6 +247,10 @@ XrResult wine_xrEnumerateInstanceExtensionProperties(const char *layer, uint32_t
     if (native_extension_present(XR_KHR_METAL_ENABLE_EXTENSION_NAME)) {
         names[exposed] = XR_KHR_D3D11_ENABLE_EXTENSION_NAME;
         versions[exposed++] = XR_KHR_D3D11_enable_SPEC_VERSION;
+        if (d3d12_requested()) {
+            names[exposed] = XR_KHR_D3D12_ENABLE_EXTENSION_NAME;
+            versions[exposed++] = XR_KHR_D3D12_enable_SPEC_VERSION;
+        }
         names[exposed] = XR_KHR_VULKAN_ENABLE_EXTENSION_NAME;
         versions[exposed++] = XR_KHR_vulkan_enable_SPEC_VERSION;
         names[exposed] = XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME;

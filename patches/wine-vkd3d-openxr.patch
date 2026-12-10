@@ -1,0 +1,107 @@
+--- a/dlls/d3d12/d3d12.spec
++++ b/dlls/d3d12/d3d12.spec
+@@ -9,3 +9,5 @@
+ @ stdcall D3D12EnableExperimentalFeatures(long ptr ptr ptr)
+ @ stdcall D3D12SerializeRootSignature(ptr long ptr ptr)
+ @ stdcall D3D12SerializeVersionedRootSignature(ptr ptr ptr)
++@ stdcall -arch=win64 D3D12GetWineVulkanDeviceMWXR(ptr ptr ptr)
++@ stdcall -arch=win64 D3D12WrapWineVulkanImageMWXR(ptr ptr ptr ptr)
+--- a/dlls/d3d12/d3d12_main.c
++++ b/dlls/d3d12/d3d12_main.c
+@@ -39,6 +39,52 @@
+ 
+ static HMODULE vulkan_module;
+ 
++#ifdef _WIN64
++static const GUID mwxr_device_guid = {0x7388634c, 0x0f07, 0x4e25, {0x93, 0xc1, 0x39, 0xe8, 0xcb, 0x5e, 0x2f, 0xe5}};
++static char mwxr_device_cookie;
++
++static BOOL is_mwxr_device(ID3D12Device *device)
++{
++    void *cookie = NULL;
++    UINT size = sizeof(cookie);
++
++    return device && SUCCEEDED(ID3D12Device_GetPrivateData(device, &mwxr_device_guid, &size, &cookie))
++            && size == sizeof(cookie) && cookie == &mwxr_device_cookie;
++}
++
++HRESULT WINAPI D3D12GetWineVulkanDeviceMWXR(ID3D12Device *device, VkInstance *instance, VkDevice *vk_device)
++{
++    if (!instance || !vk_device)
++        return E_INVALIDARG;
++    if (!is_mwxr_device(device))
++        return E_NOINTERFACE;
++
++    *instance = vkd3d_instance_get_vk_instance(vkd3d_instance_from_device(device));
++    *vk_device = vkd3d_get_vk_device(device);
++    return S_OK;
++}
++
++HRESULT WINAPI D3D12WrapWineVulkanImageMWXR(ID3D12Device *device, const VkImage *image,
++        const D3D12_RESOURCE_DESC *desc, ID3D12Resource **resource)
++{
++    struct vkd3d_image_resource_create_info info = {0};
++
++    if (!image || !*image || !desc || !resource)
++        return E_INVALIDARG;
++    if (!is_mwxr_device(device))
++        return E_NOINTERFACE;
++
++    info.type = VKD3D_STRUCTURE_TYPE_IMAGE_RESOURCE_CREATE_INFO;
++    info.vk_image = *image;
++    info.desc = *desc;
++    /* OpenXR hands color images to the app in RENDER_TARGET state. VKD3D uses
++     * this layout on first use and maps any subsequent transitions accordingly. */
++    info.flags = VKD3D_RESOURCE_INITIAL_STATE_TRANSITION | VKD3D_RESOURCE_PRESENT_STATE_TRANSITION;
++    info.present_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
++    return vkd3d_create_image_resource(device, &info, resource);
++}
++#endif
++
+ /* FIXME: We should unload vulkan-1.dll. */
+ static BOOL WINAPI load_vulkan_dll_once(INIT_ONCE *once, void *param, void **context)
+ {
+@@ -292,6 +338,12 @@
+     struct vkd3d_instance *instance;
+     IWineDXGIAdapter *wine_adapter;
+     HRESULT hr;
++#ifdef _WIN64
++    struct vkd3d_optional_device_extensions_info mwxr_extensions;
++    char mwxr_env[2];
++    BOOL mwxr = GetEnvironmentVariableA("MWXR_D3D12", mwxr_env, sizeof(mwxr_env)) == 1 && mwxr_env[0] == '1';
++    static const char * const mwxr_device_extensions[] = {"VK_EXT_metal_objects"};
++#endif
+ 
+     static const char * const instance_extensions[] =
+     {
+@@ -363,7 +415,30 @@
+     device_create_info.parent = (IUnknown *)wine_adapter;
+     device_create_info.adapter_luid = adapter_info.luid;
+ 
++#ifdef _WIN64
++    if (mwxr)
++    {
++        mwxr_extensions.type = VKD3D_STRUCTURE_TYPE_OPTIONAL_DEVICE_EXTENSIONS_INFO;
++        mwxr_extensions.next = NULL;
++        mwxr_extensions.extensions = mwxr_device_extensions;
++        mwxr_extensions.extension_count = ARRAY_SIZE(mwxr_device_extensions);
++        device_create_info.next = &mwxr_extensions;
++    }
++#endif
+     hr = vkd3d_create_device(&device_create_info, iid, device);
++#ifdef _WIN64
++    if (mwxr && SUCCEEDED(hr) && device && *device)
++    {
++        void *cookie = &mwxr_device_cookie;
++        ID3D12Device *d3d12;
++
++        if (SUCCEEDED(IUnknown_QueryInterface((IUnknown *)*device, &IID_ID3D12Device, (void **)&d3d12)))
++        {
++            ID3D12Device_SetPrivateData(d3d12, &mwxr_device_guid, sizeof(cookie), &cookie);
++            ID3D12Device_Release(d3d12);
++        }
++    }
++#endif
+ 
+     vkd3d_instance_decref(instance);
+ 

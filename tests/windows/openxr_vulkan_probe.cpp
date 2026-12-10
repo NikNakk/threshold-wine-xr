@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <vector>
+#include "vkd3d_probe.h"
 
 #define CHECK(x) do { auto check_result = (x); if (check_result != 0) { fprintf(stderr, "%s: %d line %d\n", #x, (int)check_result, __LINE__); return 1; } } while (0)
 #define XR_PROC(name) PFN_##name name = nullptr; CHECK(xrGetInstanceProcAddr(instance, #name, (PFN_xrVoidFunction *)&name))
@@ -16,7 +17,23 @@
 
 int main(int argc, char **argv)
 {
-    bool v2 = argc > 1 && !strcmp(argv[1], "--vulkan2");
+    bool v2 = false, d3d12 = false, d3d12_only = false;
+    for (int i = 1; i < argc; ++i) {
+        if (!strcmp(argv[i], "--vulkan2")) v2 = true;
+        else if (!strcmp(argv[i], "--d3d12")) d3d12 = true;
+        else if (!strcmp(argv[i], "--d3d12-only")) d3d12_only = true;
+        else {
+            fprintf(stderr, "usage: %s [--vulkan2] [--d3d12 | --d3d12-only]\n", argv[0]);
+            return 2;
+        }
+    }
+    if (d3d12 && d3d12_only) {
+        fprintf(stderr, "Choose either --d3d12 or --d3d12-only\n");
+        return 2;
+    }
+    uint8_t d3d12_pixels[probe_image_bytes];
+    if ((d3d12 || d3d12_only) && !render_d3d12_probe_image(d3d12_pixels)) return 18;
+    if (d3d12_only) return 0;
     HMODULE xr = LoadLibraryA("wineopenxr.dll"), vk = LoadLibraryA("vulkan-1.dll");
     if (!xr || !vk) { fprintf(stderr, "load failed %lu\n", GetLastError()); return 2; }
     auto xrGetInstanceProcAddr = (PFN_xrGetInstanceProcAddr)GetProcAddress(xr, "xrGetInstanceProcAddr");
@@ -78,6 +95,7 @@ int main(int argc, char **argv)
     VK_PROC(vkQueueSubmit); VK_PROC(vkDestroyCommandPool); VK_PROC(vkDestroyDevice); VK_PROC(vkDestroyInstance);
     VK_PROC(vkCreateBuffer); VK_PROC(vkGetBufferMemoryRequirements); VK_PROC(vkGetPhysicalDeviceMemoryProperties);
     VK_PROC(vkAllocateMemory); VK_PROC(vkBindBufferMemory); VK_PROC(vkCmdCopyImageToBuffer);
+    VK_PROC(vkCmdCopyBufferToImage); VK_PROC(vkQueueWaitIdle);
     VK_PROC(vkMapMemory); VK_PROC(vkUnmapMemory); VK_PROC(vkDestroyBuffer); VK_PROC(vkFreeMemory);
     VkPhysicalDevice physical = VK_NULL_HANDLE;
     if (v2) {
@@ -151,7 +169,7 @@ int main(int argc, char **argv)
     for (uint32_t layers : {1u, 2u}) {
         XrSwapchainCreateInfo ci = {XR_TYPE_SWAPCHAIN_CREATE_INFO};
         ci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT;
-        ci.format = VK_FORMAT_R8G8B8A8_UNORM; ci.sampleCount = 1; ci.width = ci.height = 64;
+        ci.format = VK_FORMAT_R8G8B8A8_UNORM; ci.sampleCount = 1; ci.width = ci.height = probe_extent;
         ci.faceCount = ci.mipCount = 1; ci.arraySize = layers;
         XrSwapchain swap;
         ci.sampleCount = 2;
@@ -170,7 +188,14 @@ int main(int argc, char **argv)
         CHECK(xrAcquireSwapchainImage(swap, &ai, &index));
         XrSwapchainImageWaitInfo wi = {XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, nullptr, XR_INFINITE_DURATION};
         CHECK(xrWaitSwapchainImage(swap, &wi));
-        VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; bi.size = 64*64*4*layers; bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        const VkDeviceSize image_bytes = probe_image_bytes * layers;
+        // Keep the upload and readback in disjoint ranges so the comparison
+        // can only pass if the runtime-owned image was actually written.
+        const VkDeviceSize readback_offset = d3d12 ? image_bytes : 0;
+        VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bi.size = image_bytes + readback_offset;
+        bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        if (d3d12) bi.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         VkBuffer buffer; CHECK(vkCreateBuffer(device, &bi, nullptr, &buffer));
         VkMemoryRequirements mr; vkGetBufferMemoryRequirements(device, buffer, &mr);
         VkPhysicalDeviceMemoryProperties mp; vkGetPhysicalDeviceMemoryProperties(physical, &mp);
@@ -180,6 +205,14 @@ int main(int argc, char **argv)
         if (type == mp.memoryTypeCount) return 10;
         VkMemoryAllocateInfo ma = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, mr.size, type};
         VkDeviceMemory memory; CHECK(vkAllocateMemory(device, &ma, nullptr, &memory)); CHECK(vkBindBufferMemory(device, buffer, memory, 0));
+        if (d3d12) {
+            void *upload;
+            CHECK(vkMapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, &upload));
+            memset(upload, 0, bi.size);
+            for (uint32_t eye = 0; eye < layers; ++eye)
+                memcpy((uint8_t *)upload + eye * probe_image_bytes, d3d12_pixels, probe_image_bytes);
+            vkUnmapMemory(device, memory);
+        }
         VkCommandBufferAllocateInfo ca = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
         VkCommandBuffer cmd; CHECK(vkAllocateCommandBuffers(device, &ca, &cmd));
         VkCommandBufferBeginInfo cb = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; CHECK(vkBeginCommandBuffer(cmd, &cb));
@@ -188,25 +221,44 @@ int main(int argc, char **argv)
         barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.image = images[index].image; barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers};
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
-        VkClearColorValue color = {{0.25f, 0.5f, 0.75f, 1.0f}};
-        vkCmdClearColorImage(cmd, images[index].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &color, 1, &barrier.subresourceRange);
+        VkBufferImageCopy copy = {};
+        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, layers};
+        copy.imageExtent = {probe_extent, probe_extent, 1};
+        if (d3d12) {
+            vkCmdCopyBufferToImage(cmd, buffer, images[index].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        } else {
+            VkClearColorValue color = {{0.25f, 0.5f, 0.75f, 1.0f}};
+            vkCmdClearColorImage(cmd, images[index].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &color, 1, &barrier.subresourceRange);
+        }
         barrier.oldLayout = barrier.newLayout; barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
-        VkBufferImageCopy copy = {}; copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, layers}; copy.imageExtent = {64,64,1};
+        copy.bufferOffset = readback_offset;
         vkCmdCopyImageToBuffer(cmd, images[index].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &copy);
+        VkBufferMemoryBarrier host_read = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+        host_read.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        host_read.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        host_read.srcQueueFamilyIndex = host_read.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        host_read.buffer = buffer;
+        host_read.offset = readback_offset;
+        host_read.size = image_bytes;
         barrier.oldLayout = barrier.newLayout; barrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT; barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+                             0, 0, nullptr, 1, &host_read, 1, &barrier);
         CHECK(vkEndCommandBuffer(cmd));
         VkSubmitInfo submit = {VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount = 1; submit.pCommandBuffers = &cmd;
         CHECK(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE));
         XrSwapchainImageReleaseInfo ri = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         CHECK(xrReleaseSwapchainImage(swap, &ri));
+        // Release can enqueue a Metal shared-event wait without blocking the CPU.
+        CHECK(vkQueueWaitIdle(queue));
         void *pixels; CHECK(vkMapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, &pixels));
-        auto *bytes = (unsigned char *)pixels;
-        for (uint32_t n = 0; n < 64*64*layers; ++n)
-            if (abs(bytes[n*4]-64)>1 || abs(bytes[n*4+1]-128)>1 || abs(bytes[n*4+2]-191)>1 || bytes[n*4+3]!=255) {
+        auto *bytes = (const uint8_t *)pixels + readback_offset;
+        for (uint32_t n = 0; n < image_bytes / 4; ++n)
+            if (d3d12 ? memcmp(bytes + n*4, d3d12_pixels + (n*4 % probe_image_bytes), 4) != 0
+                      : abs(bytes[n*4]-64)>1 || abs(bytes[n*4+1]-128)>1 || abs(bytes[n*4+2]-191)>1 || bytes[n*4+3]!=255) {
                 fprintf(stderr, "pixel mismatch layers=%u pixel=%u RGBA=%u,%u,%u,%u\n", layers,n,bytes[n*4],bytes[n*4+1],bytes[n*4+2],bytes[n*4+3]); return 11;
             }
         vkUnmapMemory(device, memory); vkDestroyBuffer(device, buffer, nullptr); vkFreeMemory(device, memory, nullptr);
@@ -218,14 +270,15 @@ int main(int argc, char **argv)
         XrCompositionLayerProjectionView pv[2] = {{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}, {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
         for (unsigned eye = 0; eye < 2; ++eye) {
             pv[eye].pose = views[eye].pose; pv[eye].fov = views[eye].fov;
-            pv[eye].subImage = {swap, {{0,0},{64,64}}, layers == 2 ? eye : 0};
+            pv[eye].subImage = {swap, {{0,0},{probe_extent,probe_extent}}, layers == 2 ? eye : 0};
         }
         XrCompositionLayerProjection projection = {XR_TYPE_COMPOSITION_LAYER_PROJECTION, nullptr, 0, space, 2, pv};
         const XrCompositionLayerBaseHeader *layer = (XrCompositionLayerBaseHeader *)&projection;
         XrFrameEndInfo end = {XR_TYPE_FRAME_END_INFO, nullptr, frame.predictedDisplayTime, XR_ENVIRONMENT_BLEND_MODE_OPAQUE, 1, &layer};
         CHECK(xrEndFrame(session, &end));
         CHECK(xrDestroySwapchain(swap));
-        printf("PASS Vulkan%s imported %u-layer Metal swapchain, all pixels, release fence and call order\n", v2 ? "2" : "", layers);
+        printf("PASS %sVulkan%s imported %u-layer Metal swapchain, all pixels, release and xrEndFrame\n",
+               d3d12 ? "D3D12 readback/upload -> " : "", v2 ? "2" : "", layers);
     }
     CHECK(xrDestroySpace(space));
     CHECK(xrDestroySession(session));

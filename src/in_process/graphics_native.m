@@ -99,7 +99,7 @@ XrResult wine_xrEnumerateSwapchainFormats(XrSession session, uint32_t capacity, 
     result = g_xr_host_instance_dispatch_table.p_xrEnumerateSwapchainFormats(wrapper->host_session, native_count, &native_count, native);
     *count = 0;
     if (XR_SUCCEEDED(result)) for (uint32_t i = 0; i < native_count; ++i) {
-        int64_t mapped = map_format(native[i], 0, wrapper->vulkan);
+        int64_t mapped = map_format(native[i], 0, wrapper->graphics_api == MW_GRAPHICS_VULKAN);
         if (mapped) {
             if (formats && *count < capacity) formats[*count] = mapped;
             ++*count;
@@ -114,7 +114,7 @@ XrResult wine_xrCreateSwapchain(XrSession session, const XrSwapchainCreateInfo *
     fprintf(stderr, "wineopenxr: swapchain %ux%u array=%u samples=%u usage=%#llx format=%lld\n", info->width,
             info->height, info->arraySize, info->sampleCount, (unsigned long long)info->usageFlags, (long long)info->format);
     XrSwapchainCreateInfo native = *info;
-    native.format = map_format(info->format, 1, wine_session_from_handle(session)->vulkan);
+    native.format = map_format(info->format, 1, wine_session_from_handle(session)->graphics_api == MW_GRAPHICS_VULKAN);
     if (!native.format) return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
     const XrSwapchainCreateInfoFoveationFB *foveation = info->next;
     bool valid_next = !foveation ||

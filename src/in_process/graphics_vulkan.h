@@ -12,7 +12,9 @@ struct mw_vulkan_native_params {
     XrResult result;
 };
 #ifdef __cplusplus
+HRESULT mw_dxgi_default_adapter_luid(LUID *);
 XrResult mw_vk_create_session(XrInstance, const XrSessionCreateInfo *, XrSession *);
+XrResult mw_d3d12_create_session(XrInstance, const XrSessionCreateInfo *, XrSession *);
 XrResult mw_vk_destroy_session(XrSession);
 XrResult mw_vk_create_swapchain(XrSession, const XrSwapchainCreateInfo *, XrSwapchain *);
 XrResult mw_vk_destroy_swapchain(XrSwapchain);

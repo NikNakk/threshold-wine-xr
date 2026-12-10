@@ -30,6 +30,7 @@ if [[ ${MWXR_VULKAN:-} == kosmickrisp ]]; then
   print -u2 "MWXR_VULKAN=kosmickrisp: missing loader or ICD in ${kk_root}"; exit 1
  }
  export DYLD_FALLBACK_LIBRARY_PATH=${kk_root}/lib:${DYLD_FALLBACK_LIBRARY_PATH}
+ export MWXR_LIBVULKAN=${kk_root}/lib/libvulkan.1.dylib
  export VK_DRIVER_FILES=${kk_root}/icd/kosmickrisp_x86_64.json
  print -u2 "Vulkan: KosmicKrisp from ${kk_root}"
 elif [[ -n ${MWXR_VULKAN:-} ]]; then

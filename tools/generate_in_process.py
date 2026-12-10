@@ -20,11 +20,12 @@ loader.exec_module(g)
 g.LOGGER.setLevel(logging.WARNING)
 g.WINE_XR_VERSION = (1, 0)
 g.NOT_OUR_FUNCTIONS = g.NOT_OUR_FUNCTIONS + ["xrCreateApiLayerInstance"]
-# Generate Windows D3D11/Vulkan and internal native Metal structures. Win32
+# Generate Windows D3D11, D3D12 and Vulkan and internal native Metal structures. Win32
 # time conversion and display refresh rates are advertised; native Metal entry
 # points are hidden from Windows GIPA.
 g.XrRegistry._is_extension_supported = lambda self, name: name in {
-    'XR_KHR_D3D11_enable', 'XR_KHR_vulkan_enable', 'XR_KHR_vulkan_enable2', 'XR_KHR_metal_enable', 'XR_KHR_win32_convert_performance_counter_time',
+    'XR_KHR_D3D11_enable', 'XR_KHR_D3D12_enable', 'XR_KHR_vulkan_enable', 'XR_KHR_vulkan_enable2',
+    'XR_KHR_metal_enable', 'XR_KHR_win32_convert_performance_counter_time',
     'XR_FB_display_refresh_rate', 'XR_KHR_visibility_mask', 'XR_FB_swapchain_update_state', 'XR_FB_foveation',
     'XR_FB_foveation_configuration', 'XR_META_foveation_eye_tracked'}
 g.MANUAL_UNIX_THUNKS = {'xrCreateInstance', 'xrEnumerateInstanceExtensionProperties', 'xrEnumerateApiLayerProperties',
@@ -52,7 +53,8 @@ vulkan_functions = {'xrGetVulkanGraphicsRequirementsKHR', 'xrGetVulkanGraphicsRe
     'xrGetVulkanGraphicsDeviceKHR', 'xrGetVulkanGraphicsDevice2KHR',
     'xrGetVulkanInstanceExtensionsKHR', 'xrGetVulkanDeviceExtensionsKHR',
     'xrCreateVulkanInstanceKHR', 'xrCreateVulkanDeviceKHR'}
-g.MANUAL_LOADER_FUNCTIONS |= vulkan_functions
+g.MANUAL_LOADER_FUNCTIONS |= vulkan_functions | {'xrGetD3D12GraphicsRequirementsKHR'}
+g.FUNCTION_OVERRIDES['xrGetD3D12GraphicsRequirementsKHR'] = {'dispatch': False}
 g.ALLOWED_PROTECTS += ['XR_USE_GRAPHICS_API_VULKAN']
 
 registry = g.XrRegistry(a.xml)

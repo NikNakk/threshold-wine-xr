@@ -35,6 +35,7 @@ export OPENXR_SOURCE_DIR="$HOME/src/OpenXR-SDK"
 Output is `build-in-process/gate` (override with `MWXR_IN_PROCESS_BUILD`):
 
 - `x86_64-windows/wineopenxr.dll`: Wine builtin PE module.
+- `aarch64-unix/wineopenxr.so`: arm64 native module for FEX runners, built only when `MWXR_WINE_RUNTIME_ARM64` (a Wine runtime with `lib/wine/aarch64-unix/ntdll.so`, such as CrossOver Preview's `SharedSupport/CrossOver`) and `MWXR_NATIVE_LOADER_ARM64` (an arm64 Khronos loader) are set. FEX emulates the x86_64 PE module, so there is no arm64 PE build. See [CrossOver Preview with FEX](notproton.md#crossover-preview-with-fex).
 - `x86_64-unix/wineopenxr.so`: x86_64 native module. Keep the external loader and Wine libraries at their linked locations; this developer build is not a relocatable binary package.
 - `in_process_gate.exe`, `in_process_swapchain.exe`, Vulkan probes, and the Metal readback helper: diagnostic binaries.
 
@@ -59,6 +60,22 @@ export MWXR_NATIVE_RUNTIME_JSON="$HOME/Applications/Monado-x64/share/openxr/1/op
 
 The launcher copies the built bridge DLL into that prefix's `system32`, writes its Windows OpenXR runtime manifest, registers it under `HKLM\Software\Khronos\OpenXR\1`, and runs the application. The x86_64 native module remains in the build directory selected by `WINEDLLPATH`. Use a separate prefix when you need a different Windows OpenXR runtime.
 
+## Launch a D3D12 OpenXR application with DXMT
+
+Build the DXMT fork with `-Denable_d3d12=true` and the
+`DXMTD3D12GetMetalDevice` and `DXMTD3D12ImportMetalTexture` exports. In an
+isolated x64 Wine runner, stage that build's `d3d12.dll` with its matching DXMT
+`dxgi.dll`, `winemetal.dll` and `winemetal.so`. Stage the rebuilt OpenXR bridge
+using the same runner. Enable `MWXR_D3D12=1`. When using the launch script,
+set `MWXR_WINEDLLOVERRIDES='d3d12,dxgi,winemetal=b'` for that staged runner.
+The bridge identifies DXMT through the exports on the loaded `d3d12.dll`.
+
+The bridge exposes Monado's single-sample, single-mip colour textures as
+`ID3D12Resource` objects, including stereo arrays. It signals the session's
+D3D12 queue and waits for the fence before releasing the same Metal texture to
+Monado. With a simulated HMD selected, run `openxr_d3d12_probe.exe` from the
+bridge build to exercise the swapchain.
+
 ## Launch an OpenVR application with xrizer
 
 Supply an independently built Windows xrizer installation containing `bin/vrclient_x64.dll` and the Khronos Win64 `openxr_loader.dll`:
@@ -81,3 +98,5 @@ Foveation is off unless requested. `MWXR_FOVEATION=fixed|gaze` (optionally `:OUT
 ## Probe builds
 
 `./scripts/build-graphics-interop-probe.zsh` uses `DXMT_SOURCE_DIR`, `MWXR_WINE_SDK` and `MWXR_WINE_SOURCE` to build the OpenXR-independent texture/fence probe. Run it only in an isolated test prefix with the matching Wine/DXMT runtime. `in_process_swapchain.exe` verifies runtime-owned image readback and needs the built `wine_metal_probe` helper and a working native runtime. The native runtime may activate a headset when a probe connects; the source-only CMake checks do not connect to OpenXR.
+
+See [VKD3D, KosmicKrisp and Monado](vkd3d-poc.md) for the experimental native D3D12 binding and its shared-image probe.

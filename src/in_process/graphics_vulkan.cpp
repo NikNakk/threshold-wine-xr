@@ -203,10 +203,20 @@ extern "C" XrResult WINAPI xrCreateVulkanDeviceKHR(XrInstance i, const XrVulkanD
 }
 
 struct VulkanSwap;
+using GetWineVulkanDevice = HRESULT (WINAPI *)(ID3D12Device *, VkInstance *, VkDevice *);
+using WrapWineVulkanImage = HRESULT (WINAPI *)(ID3D12Device *, const VkImage *, const D3D12_RESOURCE_DESC *, ID3D12Resource **);
+using GetDxmtMetalDevice = HRESULT (WINAPI *)(ID3D12Device *, UINT64 *);
+using ImportDxmtMetalTexture = HRESULT (WINAPI *)(ID3D12Device *, UINT64, const D3D12_RESOURCE_DESC *, ID3D12Resource **);
 struct VulkanSession {
     VkInstance instance; VkPhysicalDevice physical; VkDevice device; VkQueue queue;
     PFN_vkGetDeviceProcAddr gdpa;
     VkFence fence;
+    ID3D12Device *d3d12_device;
+    ID3D12CommandQueue *d3d12_queue;
+    ID3D12Fence *d3d12_fence;
+    UINT64 d3d12_value;
+    WrapWineVulkanImage wrap_d3d12_image;
+    ImportDxmtMetalTexture import_d3d12_texture;
     // GPU ordering: a timeline semaphore on the session's MTLSharedEvent. Release signals
     // the next value after the application's queue work; Metal waits for it on the GPU.
     VkSemaphore timeline;
@@ -218,6 +228,7 @@ struct VulkanSession {
 struct VulkanSwap {
     wine_XrSwapchain *wrapper;
     VkImage *images;
+    ID3D12Resource **d3d12_images;
     uint32_t count, acquired, waited;
     VulkanSwap *next;
     void **textures; uint32_t order[16], head, queued; // native textures; acquired indices in FIFO order
@@ -240,6 +251,14 @@ static XrResult signal_release(VulkanSession *s, wine_XrSession *session)
 }
 static XrResult complete(VulkanSession *s)
 {
+    if (s->d3d12_queue) {
+        // Signal through D3D12 so the fence is ordered behind the application's queue work.
+        const UINT64 value = ++s->d3d12_value;
+        HRESULT hr = s->d3d12_queue->Signal(s->d3d12_fence, value);
+        if (SUCCEEDED(hr)) hr = s->d3d12_fence->SetEventOnCompletion(value, nullptr);
+        if (FAILED(s->d3d12_device->GetDeviceRemovedReason())) return XR_ERROR_SESSION_LOST;
+        return SUCCEEDED(hr) ? XR_SUCCESS : XR_ERROR_RUNTIME_FAILURE;
+    }
     // A queue fence orders the submitted eye copy without requiring timeline
     // semaphore features that legacy OpenVR applications did not enable.
     VkResult r = device_proc<PFN_vkResetFences>(s, "vkResetFences")(s->device, 1, &s->fence);
@@ -248,6 +267,128 @@ static XrResult complete(VulkanSession *s)
     if (r == VK_SUCCESS) r = device_proc<PFN_vkWaitForFences>(s, "vkWaitForFences")(s->device, 1, &s->fence, VK_TRUE, UINT64_MAX);
     return vk_result(r);
 }
+
+extern "C" XrResult WINAPI xrGetD3D12GraphicsRequirementsKHR(XrInstance xr, XrSystemId system,
+                                                            XrGraphicsRequirementsD3D12KHR *out)
+{
+    auto *parent = wine_instance_from_handle(xr);
+    if (!parent || !parent->d3d12_enabled) return XR_ERROR_FUNCTION_UNSUPPORTED;
+    if (!out || out->type != XR_TYPE_GRAPHICS_REQUIREMENTS_D3D12_KHR || out->next)
+        return XR_ERROR_VALIDATION_FAILURE;
+    XrResult r = native_call(parent, system, MW_VK_REQUIREMENTS);
+    if (XR_FAILED(r)) return r;
+    if (FAILED(mw_dxgi_default_adapter_luid(&out->adapterLuid))) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    out->minFeatureLevel = D3D_FEATURE_LEVEL_11_0;
+    parent->d3d12_adapter = out->adapterLuid;
+    parent->d3d12_system = system;
+    return XR_SUCCESS;
+}
+
+static XrResult create_metal_session(XrInstance xr, const XrSessionCreateInfo *info, XrSession *out,
+                                     VulkanSession *s, uint64_t metal)
+{
+    auto *wrapper = (wine_XrSession *)calloc(1, sizeof(wine_XrSession));
+    if (!wrapper) return XR_ERROR_OUT_OF_MEMORY;
+    const bool d3d12 = s->d3d12_device != nullptr;
+    if (!d3d12) {
+        VkFenceCreateInfo fence = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        XrResult r = vk_result(device_proc<PFN_vkCreateFence>(s, "vkCreateFence")(s->device, &fence, nullptr, &s->fence));
+        if (XR_FAILED(r)) { free(wrapper); return r; }
+    }
+    InitializeCriticalSection(&s->lock);
+    wrapper->instance = wine_instance_from_handle(xr);
+    wrapper->metal_device = (void *)metal;
+    wrapper->graphics = s;
+    wrapper->graphics_api = d3d12 ? MW_GRAPHICS_D3D12 : MW_GRAPHICS_VULKAN;
+    xrCreateSession_params p = {};
+    p.instance = xr; p.createInfo = info; p.session = &wrapper->host_session; p.wine_session = wrapper;
+    XrResult r = UNIX_CALL(xrCreateSession, &p) ? XR_ERROR_RUNTIME_FAILURE : p.result;
+    if (XR_FAILED(r)) {
+        if (s->fence) device_proc<PFN_vkDestroyFence>(s, "vkDestroyFence")(s->device, s->fence, nullptr);
+        DeleteCriticalSection(&s->lock);
+        free(wrapper);
+        return r;
+    }
+    // Share Metal's event with Vulkan where possible. D3D12 orders release on its own queue.
+    const char *sync = getenv("MWXR_VULKAN_SYNC");
+    if (!d3d12 && wrapper->metal_event && !(sync && !strcmp(sync, "fence"))) {
+        VkImportMetalSharedEventInfoEXT import = {VK_STRUCTURE_TYPE_IMPORT_METAL_SHARED_EVENT_INFO_EXT};
+        import.mtlSharedEvent = (MTLSharedEvent_id)wrapper->metal_event;
+        VkSemaphoreTypeCreateInfo type = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, &import};
+        type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE; type.initialValue = wrapper->fence_value;
+        VkSemaphoreCreateInfo create = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &type};
+        VkResult vr = device_proc<PFN_vkCreateSemaphore>(s, "vkCreateSemaphore")(s->device, &create, nullptr, &s->timeline);
+        if (vr != VK_SUCCESS) {
+            s->timeline = VK_NULL_HANDLE;
+            fprintf(stderr, "wineopenxr: Vulkan timeline on the Metal event failed (%d); using the CPU fence wait\n", vr);
+        }
+    }
+    fprintf(stderr, "wineopenxr: session backend=%s api=%s sync=%s native=Metal\n",
+            s->import_d3d12_texture ? "dxmt" : "kosmickrisp", d3d12 ? "D3D12" : "Vulkan", s->timeline ? "gpu-shared-event" : "fence-cpu-wait");
+    *out = (XrSession)wrapper;
+    return r;
+}
+
+XrResult mw_d3d12_create_session(XrInstance xr, const XrSessionCreateInfo *info, XrSession *out)
+{
+    auto *parent = wine_instance_from_handle(xr);
+    if (!parent->d3d12_enabled) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    if (parent->d3d12_system != info->systemId || parent->d3d12_system == XR_NULL_SYSTEM_ID)
+        return XR_ERROR_GRAPHICS_REQUIREMENTS_CALL_MISSING;
+    const auto *binding = (const XrGraphicsBindingD3D12KHR *)info->next;
+    if (!binding->device || !binding->queue || binding->next || binding->queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT)
+        return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    ID3D12Device *queue_device = nullptr;
+    HRESULT hr = binding->queue->GetDevice(IID_PPV_ARGS(&queue_device));
+    if (FAILED(hr)) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    bool same_device = queue_device == binding->device;
+    queue_device->Release();
+    const LUID luid = binding->device->GetAdapterLuid();
+    if (!same_device || luid.LowPart != parent->d3d12_adapter.LowPart || luid.HighPart != parent->d3d12_adapter.HighPart)
+        return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+
+    HMODULE module = GetModuleHandleW(L"d3d12.dll");
+    auto get_metal = module ? (GetDxmtMetalDevice)GetProcAddress(module, "DXMTD3D12GetMetalDevice") : nullptr;
+    auto import_texture = module ? (ImportDxmtMetalTexture)GetProcAddress(module, "DXMTD3D12ImportMetalTexture") : nullptr;
+    uint64_t metal = 0;
+    VkInstance instance = VK_NULL_HANDLE;
+    VkDevice device = VK_NULL_HANDLE;
+    WrapWineVulkanImage wrap = nullptr;
+    XrResult r;
+    if (get_metal && import_texture) {
+        // The native session checks the DXMT Metal device against Monado's required device.
+        if (FAILED(get_metal(binding->device, &metal)) || !metal) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    } else {
+        auto get_device = module ? (GetWineVulkanDevice)GetProcAddress(module, "D3D12GetWineVulkanDeviceMWXR") : nullptr;
+        wrap = module ? (WrapWineVulkanImage)GetProcAddress(module, "D3D12WrapWineVulkanImageMWXR") : nullptr;
+        if (!get_device || !wrap || !load_vulkan() || FAILED(get_device(binding->device, &instance, &device))
+            || !instance || !device) {
+            fprintf(stderr, "wineopenxr: D3D12 requires DXMT Metal interop or patched Wine VKD3D\n");
+            return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+        }
+        r = match_device(parent, info->systemId, instance, device, &metal);
+        if (XR_FAILED(r)) return r;
+    }
+    auto *s = (VulkanSession *)calloc(1, sizeof(VulkanSession));
+    if (!s) return XR_ERROR_OUT_OF_MEMORY;
+    s->device = device;
+    if (instance) s->gdpa = instance_proc<PFN_vkGetDeviceProcAddr>(instance, "vkGetDeviceProcAddr");
+    s->import_d3d12_texture = get_metal && import_texture ? import_texture : nullptr;
+    s->d3d12_device = binding->device;
+    s->d3d12_queue = binding->queue;
+    s->wrap_d3d12_image = wrap;
+    hr = s->d3d12_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&s->d3d12_fence));
+    r = SUCCEEDED(hr) ? create_metal_session(xr, info, out, s, metal) : XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    if (XR_FAILED(r)) {
+        if (s->d3d12_fence) s->d3d12_fence->Release();
+        free(s);
+        return r;
+    }
+    s->d3d12_queue->AddRef();
+    s->d3d12_device->AddRef();
+    return r;
+}
+
 XrResult mw_vk_create_session(XrInstance xr, const XrSessionCreateInfo *info, XrSession *out)
 {
     auto *parent = wine_instance_from_handle(xr);
@@ -261,8 +402,7 @@ XrResult mw_vk_create_session(XrInstance xr, const XrSessionCreateInfo *info, Xr
     XrResult r = graphics_device(xr, info->systemId, binding->instance, &expected);
     if (XR_FAILED(r) || expected != binding->physicalDevice) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
     auto *s = (VulkanSession *)calloc(1, sizeof(VulkanSession));
-    auto *wrapper = (wine_XrSession *)calloc(1, sizeof(wine_XrSession));
-    if (!s || !wrapper) { free(s); free(wrapper); return XR_ERROR_OUT_OF_MEMORY; }
+    if (!s) return XR_ERROR_OUT_OF_MEMORY;
     s->instance = binding->instance; s->physical = binding->physicalDevice; s->device = binding->device;
     s->gdpa = instance_proc<PFN_vkGetDeviceProcAddr>(s->instance, "vkGetDeviceProcAddr");
     uint64_t metal = 0;
@@ -277,53 +417,31 @@ XrResult mw_vk_create_session(XrInstance xr, const XrSessionCreateInfo *info, Xr
             !(families[binding->queueFamilyIndex].queueFlags & VK_QUEUE_GRAPHICS_BIT)) r = XR_ERROR_GRAPHICS_DEVICE_INVALID;
         free(families);
     }
-    if (XR_FAILED(r)) { free(s); free(wrapper); return r; }
+    if (XR_FAILED(r)) { free(s); return r; }
     device_proc<PFN_vkGetDeviceQueue>(s, "vkGetDeviceQueue")(s->device, binding->queueFamilyIndex, binding->queueIndex, &s->queue);
-    if (!s->queue) { free(s); free(wrapper); return XR_ERROR_GRAPHICS_DEVICE_INVALID; }
-    VkFenceCreateInfo fence = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    r = vk_result(device_proc<PFN_vkCreateFence>(s, "vkCreateFence")(s->device, &fence, nullptr, &s->fence));
-    if (XR_FAILED(r)) { free(s); free(wrapper); return r; }
-    InitializeCriticalSection(&s->lock);
-    wrapper->instance = parent; wrapper->metal_device = (void *)metal; wrapper->graphics = s; wrapper->vulkan = 1;
-    xrCreateSession_params p = {};
-    p.instance = xr; p.createInfo = info; p.session = &wrapper->host_session; p.wine_session = wrapper;
-    r = UNIX_CALL(xrCreateSession, &p) ? XR_ERROR_RUNTIME_FAILURE : p.result;
-    if (XR_FAILED(r)) {
-        device_proc<PFN_vkDestroyFence>(s, "vkDestroyFence")(s->device, s->fence, nullptr);
-        DeleteCriticalSection(&s->lock); free(s); free(wrapper); return r;
-    }
-    // The native session made its MTLSharedEvent; give it to Vulkan as a timeline semaphore
-    // (VK_EXT_metal_objects). MWXR_VULKAN_SYNC=fence keeps the CPU fence wait.
-    const char *sync = getenv("MWXR_VULKAN_SYNC");
-    if (wrapper->metal_event && !(sync && !strcmp(sync, "fence"))) {
-        VkImportMetalSharedEventInfoEXT import = {VK_STRUCTURE_TYPE_IMPORT_METAL_SHARED_EVENT_INFO_EXT};
-        import.mtlSharedEvent = (MTLSharedEvent_id)wrapper->metal_event;
-        VkSemaphoreTypeCreateInfo type = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, &import};
-        type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE; type.initialValue = wrapper->fence_value;
-        VkSemaphoreCreateInfo create = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &type};
-        VkResult vr = device_proc<PFN_vkCreateSemaphore>(s, "vkCreateSemaphore")(s->device, &create, nullptr, &s->timeline);
-        if (vr != VK_SUCCESS) {
-            s->timeline = VK_NULL_HANDLE;
-            fprintf(stderr, "wineopenxr: Vulkan timeline on the Metal event failed (%d); using the CPU fence wait\n", vr);
-        }
-    }
-    fprintf(stderr, "wineopenxr: session backend=kosmickrisp api=Vulkan sync=%s native=Metal\n",
-            s->timeline ? "gpu-shared-event" : "fence-cpu-wait");
-    *out = (XrSession)wrapper;
+    if (!s->queue) { free(s); return XR_ERROR_GRAPHICS_DEVICE_INVALID; }
+    r = create_metal_session(xr, info, out, s, metal);
+    if (XR_FAILED(r)) free(s);
     return r;
 }
 XrResult mw_vk_create_swapchain(XrSession session, const XrSwapchainCreateInfo *info, XrSwapchain *out)
 {
     if (!info || !out || info->type != XR_TYPE_SWAPCHAIN_CREATE_INFO || info->next) return XR_ERROR_VALIDATION_FAILURE;
     *out = XR_NULL_HANDLE;
+    auto *parent = wine_session_from_handle(session);
+    auto *s = (VulkanSession *)parent->graphics;
+    if (s->d3d12_device && (!(info->usageFlags & XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT) || info->arraySize > UINT16_MAX))
+        return XR_ERROR_FEATURE_UNSUPPORTED;
     auto *wrapper = (wine_XrSwapchain *)calloc(1, sizeof(wine_XrSwapchain));
     auto *swap = (VulkanSwap *)calloc(1, sizeof(VulkanSwap));
     if (!wrapper || !swap) { free(wrapper); free(swap); return XR_ERROR_OUT_OF_MEMORY; }
-    wrapper->session = wine_session_from_handle(session); wrapper->info = *info; wrapper->graphics = swap; swap->wrapper = wrapper;
-    xrCreateSwapchain_params p = {session, info, &wrapper->host_swapchain};
+    wrapper->session = parent; wrapper->info = *info; wrapper->graphics = swap; swap->wrapper = wrapper;
+    XrSwapchainCreateInfo native = *info;
+    // D3D12 textures permit copies regardless of the application's transfer flags.
+    if (s->d3d12_device) native.usageFlags |= XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
+    xrCreateSwapchain_params p = {session, &native, &wrapper->host_swapchain};
     XrResult r = UNIX_CALL(xrCreateSwapchain, &p) ? XR_ERROR_RUNTIME_FAILURE : p.result;
     if (XR_FAILED(r)) { free(wrapper); free(swap); return r; }
-    auto *s = (VulkanSession *)wrapper->session->graphics;
     swap->next = s->swaps; s->swaps = swap;
     *out = (XrSwapchain)wrapper;
     return r;
@@ -337,6 +455,44 @@ static VkImageUsageFlags image_usage(XrSwapchainUsageFlags u)
     if (u & XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT) v |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     return v;
 }
+
+static VkFormat d3d12_vk_format(DXGI_FORMAT format)
+{
+    switch (format) {
+    case DXGI_FORMAT_R8G8B8A8_UNORM: return VK_FORMAT_R8G8B8A8_UNORM;
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return VK_FORMAT_R8G8B8A8_SRGB;
+    case DXGI_FORMAT_B8G8R8A8_UNORM: return VK_FORMAT_B8G8R8A8_UNORM;
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: return VK_FORMAT_B8G8R8A8_SRGB;
+    case DXGI_FORMAT_R16G16B16A16_FLOAT: return VK_FORMAT_R16G16B16A16_SFLOAT;
+    default: return VK_FORMAT_UNDEFINED;
+    }
+}
+
+static D3D12_RESOURCE_DESC d3d12_swapchain_desc(const XrSwapchainCreateInfo &info)
+{
+    D3D12_RESOURCE_DESC desc = {};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = info.width;
+    desc.Height = info.height;
+    desc.DepthOrArraySize = info.arraySize;
+    desc.MipLevels = 1;
+    desc.Format = (DXGI_FORMAT)info.format;
+    desc.SampleDesc.Count = 1;
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    if (!(info.usageFlags & XR_SWAPCHAIN_USAGE_SAMPLED_BIT)) desc.Flags |= D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
+    return desc;
+}
+
+static void destroy_imported_images(VulkanSession *s, uint32_t count, VkImage *images, ID3D12Resource **d3d12)
+{
+    for (uint32_t i = 0; i < count; ++i) {
+        if (d3d12 && d3d12[i]) d3d12[i]->Release();
+        if (images && images[i]) device_proc<PFN_vkDestroyImage>(s, "vkDestroyImage")(s->device, images[i], nullptr);
+    }
+    free(d3d12);
+    free(images);
+}
+
 XrResult mw_vk_enumerate_images(XrSwapchain sc, uint32_t capacity, uint32_t *count, XrSwapchainImageBaseHeader *out)
 {
     if (!count || (capacity && !out)) return XR_ERROR_VALIDATION_FAILURE;
@@ -349,45 +505,78 @@ XrResult mw_vk_enumerate_images(XrSwapchain sc, uint32_t capacity, uint32_t *cou
     *count = swap->count;
     if (!capacity) return XR_SUCCESS;
     if (capacity < swap->count) return XR_ERROR_SIZE_INSUFFICIENT;
-    auto *images = (XrSwapchainImageVulkanKHR *)out;
-    for (uint32_t i = 0; i < swap->count; ++i)
-        if (images[i].type != XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR || images[i].next) return XR_ERROR_VALIDATION_FAILURE;
-    if (!swap->images) {
+    const bool d3d12 = s->d3d12_device != nullptr;
+    auto *vk_out = (XrSwapchainImageVulkanKHR *)out;
+    auto *d3d_out = (XrSwapchainImageD3D12KHR *)out;
+    for (uint32_t i = 0; i < swap->count; ++i) {
+        if (d3d12 ? d3d_out[i].type != XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR || d3d_out[i].next
+                  : vk_out[i].type != XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR || vk_out[i].next)
+            return XR_ERROR_VALIDATION_FAILURE;
+    }
+    if (!swap->images && !swap->d3d12_images) {
+        const bool dxmt = s->import_d3d12_texture != nullptr;
         auto *metal = (XrSwapchainImageMetalKHR *)calloc(swap->count, sizeof(XrSwapchainImageMetalKHR));
-        auto *vk = (VkImage *)calloc(swap->count, sizeof(VkImage));
-        if (!metal || !vk) { free(metal); free(vk); return XR_ERROR_OUT_OF_MEMORY; }
+        auto *vk = dxmt ? nullptr : (VkImage *)calloc(swap->count, sizeof(VkImage));
+        auto *resources = d3d12 ? (ID3D12Resource **)calloc(swap->count, sizeof(ID3D12Resource *)) : nullptr;
+        if (!metal || (!dxmt && !vk) || (d3d12 && !resources)) {
+            free(metal); free(vk); free(resources);
+            return XR_ERROR_OUT_OF_MEMORY;
+        }
         for (uint32_t i = 0; i < swap->count; ++i) metal[i].type = XR_TYPE_SWAPCHAIN_IMAGE_METAL_KHR;
         p.imageCapacityInput = swap->count; p.images = (XrSwapchainImageBaseHeader *)metal;
         r = UNIX_CALL(xrEnumerateSwapchainImages, &p) ? XR_ERROR_RUNTIME_FAILURE : p.result;
+        const XrSwapchainCreateInfo &info = wrapper->info;
+        const VkFormat format = d3d12 ? d3d12_vk_format((DXGI_FORMAT)info.format) : (VkFormat)info.format;
+        const D3D12_RESOURCE_DESC desc = d3d12_swapchain_desc(info);
         for (uint32_t i = 0; XR_SUCCEEDED(r) && i < swap->count; ++i) {
+            if (dxmt) {
+                HRESULT hr = s->import_d3d12_texture(s->d3d12_device, (UINT64)metal[i].texture, &desc, &resources[i]);
+                if (FAILED(hr)) {
+                    fprintf(stderr, "wineopenxr: DXMT D3D12 Metal import failed for image %u: %#lx\n", i, (unsigned long)hr);
+                    r = hr == E_OUTOFMEMORY ? XR_ERROR_OUT_OF_MEMORY : XR_ERROR_GRAPHICS_DEVICE_INVALID;
+                }
+                continue;
+            }
             uint32_t is_array = 0;
             r = native_call(wrapper->session->instance, 0, MW_VK_TEXTURE_TYPE, (uint64_t)metal[i].texture, &is_array);
             if (XR_FAILED(r)) break;
             VkImportMetalTextureInfoEXT import = {VK_STRUCTURE_TYPE_IMPORT_METAL_TEXTURE_INFO_EXT};
             import.mtlTexture = (MTLTexture_id)metal[i].texture;
             VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, &import};
-            ci.imageType = VK_IMAGE_TYPE_2D; ci.format = (VkFormat)wrapper->info.format;
-            ci.extent = {wrapper->info.width, wrapper->info.height, 1};
-            ci.mipLevels = 1; ci.arrayLayers = wrapper->info.arraySize; ci.samples = VK_SAMPLE_COUNT_1_BIT;
-            ci.tiling = VK_IMAGE_TILING_OPTIMAL; ci.usage = image_usage(wrapper->info.usageFlags);
+            ci.imageType = VK_IMAGE_TYPE_2D; ci.format = format;
+            ci.extent = {info.width, info.height, 1};
+            ci.mipLevels = 1; ci.arrayLayers = info.arraySize; ci.samples = VK_SAMPLE_COUNT_1_BIT;
+            ci.tiling = VK_IMAGE_TILING_OPTIMAL; ci.usage = image_usage(info.usageFlags);
+            if (d3d12) ci.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
             // KK uses an array texture for input attachments, including one-layer arrays.
             if (is_array && ci.arrayLayers == 1) ci.usage |= VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
-            if (wrapper->info.usageFlags & XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT) ci.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+            if (info.usageFlags & XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT) ci.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
             r = vk_result(device_proc<PFN_vkCreateImage>(s, "vkCreateImage")(s->device, &ci, nullptr, &vk[i]));
+            if (d3d12 && XR_SUCCEEDED(r)) {
+                HRESULT hr = s->wrap_d3d12_image(s->d3d12_device, &vk[i], &desc, &resources[i]);
+                if (FAILED(hr)) {
+                    fprintf(stderr, "wineopenxr: D3D12 image wrap failed for image %u: %#lx\n", i, (unsigned long)hr);
+                    r = hr == E_OUTOFMEMORY ? XR_ERROR_OUT_OF_MEMORY : XR_ERROR_GRAPHICS_DEVICE_INVALID;
+                }
+            }
         }
         if (XR_SUCCEEDED(r) && (swap->textures = (void **)calloc(swap->count, sizeof(void *))))
             for (uint32_t i = 0; i < swap->count; ++i) swap->textures[i] = metal[i].texture;
         free(metal);
         if (XR_FAILED(r)) {
-            for (uint32_t i = 0; i < swap->count; ++i)
-                if (vk[i]) device_proc<PFN_vkDestroyImage>(s, "vkDestroyImage")(s->device, vk[i], nullptr);
-            free(vk); return r;
+            destroy_imported_images(s, swap->count, vk, resources);
+            return r;
         }
         swap->images = vk;
-        fprintf(stderr, "wineopenxr: swapchain=%p api=Vulkan images=%u %ux%u array=%u format=%lld zero-copy=yes sync=fence-cpu-wait\n",
-                wrapper, swap->count, wrapper->info.width, wrapper->info.height, wrapper->info.arraySize, (long long)wrapper->info.format);
+        swap->d3d12_images = resources;
+        fprintf(stderr, "wineopenxr: swapchain=%p api=%s images=%u %ux%u array=%u format=%lld zero-copy=yes sync=%s\n",
+                wrapper, d3d12 ? "D3D12" : "Vulkan", swap->count, info.width, info.height, info.arraySize,
+                (long long)info.format, s->timeline ? "gpu-shared-event" : "fence-cpu-wait");
     }
-    for (uint32_t i = 0; i < swap->count; ++i) images[i].image = swap->images[i];
+    for (uint32_t i = 0; i < swap->count; ++i) {
+        if (d3d12) d3d_out[i].texture = swap->d3d12_images[i];
+        else vk_out[i].image = swap->images[i];
+    }
     return XR_SUCCESS;
 }
 XrResult mw_vk_acquire(XrSwapchain sc, const XrSwapchainImageAcquireInfo *info, uint32_t *index)
@@ -447,14 +636,13 @@ XrResult mw_vk_destroy_swapchain(XrSwapchain sc)
     r = UNIX_CALL(xrDestroySwapchain, &p) ? XR_ERROR_RUNTIME_FAILURE : p.result;
     if (XR_FAILED(r)) return r;
     // Imported images retain their Metal storage independently of the runtime.
-    for (uint32_t i = 0; swap->images && i < swap->count; ++i)
-        device_proc<PFN_vkDestroyImage>(s, "vkDestroyImage")(s->device, swap->images[i], nullptr);
+    destroy_imported_images(s, swap->count, swap->images, swap->d3d12_images);
     free(swap->textures);
     if (s->gaze_swapchain == sc) s->gaze_swapchain = XR_NULL_HANDLE;
     VulkanSwap **link = &s->swaps;
     while (*link && *link != swap) link = &(*link)->next;
     if (*link) *link = swap->next;
-    free(swap->images); free(swap); free(wrapper);
+    free(swap); free(wrapper);
     return r;
 }
 XrResult mw_vk_destroy_session(XrSession session)
@@ -473,7 +661,12 @@ XrResult mw_vk_destroy_session(XrSession session)
     xrDestroySession_params p = {session};
     r = UNIX_CALL(xrDestroySession, &p) ? XR_ERROR_RUNTIME_FAILURE : p.result;
     if (XR_FAILED(r)) return r;
-    device_proc<PFN_vkDestroyFence>(s, "vkDestroyFence")(s->device, s->fence, nullptr);
+    if (s->fence) device_proc<PFN_vkDestroyFence>(s, "vkDestroyFence")(s->device, s->fence, nullptr);
+    if (s->d3d12_device) {
+        s->d3d12_fence->Release();
+        s->d3d12_queue->Release();
+        s->d3d12_device->Release();
+    }
     DeleteCriticalSection(&s->lock); free(s); free(wrapper);
     return r;
 }

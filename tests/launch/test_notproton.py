@@ -134,6 +134,15 @@ class NotProton(unittest.TestCase):
         self.assertEqual(env['XRIZER_STATE_HOME'],'C:\\ProgramData')
         self.assertEqual(env['RUST_LOG'],'xrizer=info')
 
+    def test_old_openvr_loaders_get_all_three_paths(self):
+        # An old openvr_api.dll ignores VR_OVERRIDE unless the config and log paths come too.
+        out=self.prepare()
+        row=records((out/'notproton/plugins'/notproton.CONF_NAME).read_text())[notproton.PLUGIN+'_OPENVR']
+        env=dict(v.split('=',1) for v in values(row,'env'))
+        self.assertEqual(env['VR_CONFIG_PATH'],'C:\\ProgramData\\xrizer')
+        self.assertEqual(env['VR_LOG_PATH'],'C:\\ProgramData\\xrizer')
+        self.assertIn('VR_OVERRIDE',env)
+
     def test_vulkan_variant_and_kosmickrisp_come_together(self):
         wine=self.root/'vulkan-wine'
         for name in notproton.VULKAN_WINE_FILES:
@@ -157,6 +166,19 @@ class NotProton(unittest.TestCase):
         self.assertEqual(env['MWXR_LIBVULKAN'],str(out/'kosmickrisp/lib/libvulkan.1.dylib'))
         self.assertEqual(env['VK_DRIVER_FILES'],str(out/'kosmickrisp/icd'/notproton.KK_ICD))
         self.assertEqual(values(row,'depends'),[notproton.PLUGIN])
+        self.assertNotIn(notproton.PLUGIN+'_D3D12',
+                         records((out/'notproton/plugins'/notproton.CONF_NAME).read_text()))
+        patched_d3d12=self.write(self.root/'patched', 'd3d12.dll', self.builtin)
+        with self.assertRaisesRegex(ValueError, 'needs the Vulkan stack'):
+            self.prepare(d3d12_wine=patched_d3d12)
+        direct=self.prepare_again(vulkan_wine=wine,kosmickrisp=kk,d3d12_wine=patched_d3d12)
+        plugins=records((direct/'notproton/plugins'/notproton.CONF_NAME).read_text())
+        row=plugins[notproton.PLUGIN+'_D3D12']
+        self.assertEqual(values(row,'depends'),[notproton.PLUGIN+'_VULKAN'])
+        self.assertEqual(values(row,'overrides'),['d3d12,d3d12core,dxgi=b'])
+        self.assertEqual(values(row,'env'),['MWXR_D3D12=1'])
+        self.assertEqual(values(row,'requires'),[str(direct/'variants/vulkan'/notproton.VKD3D_DLL)])
+        self.assertEqual((direct/'variants/vulkan'/notproton.VKD3D_DLL).read_bytes(),self.builtin)
 
     def test_opengl_row_stages_zink_under_the_vulkan_row(self):
         wine=self.root/'vulkan-wine'
@@ -209,6 +231,96 @@ class NotProton(unittest.TestCase):
         plain=records((notproton.prepare(self.stack,self.bridge,self.loader,self.output.with_name('plain'))
                        /'notproton/plugins'/notproton.CONF_NAME).read_text())
         self.assertNotIn(notproton.PLUGIN+'_UEVR',plain)
+
+    def add_fex(self,arm64ec=False,winemetal=b'fixture'):
+        self.write(self.bridge,'aarch64-unix/wineopenxr.so')
+        self.write(self.bridge,'lib/aarch64/libopenxr_loader.dylib',b'arm64 loader')
+        stack=json.loads(self.stack.read_text())
+        for key in ['monado/macos-arm64','dxmt/macos-arm64']:stack['artifacts'][key]=str(self.root/key)
+        self.write(self.root/'monado/macos-arm64','share/openxr/1/openxr_monado.json',b'{"runtime":{"library_path":"y"}}')
+        self.write(self.root/'dxmt/macos-arm64','aarch64-unix/winemetal.so',winemetal)
+        if arm64ec:
+            stack['artifacts']['dxmt/windows-arm64ec']=str(self.root/'dxmt/windows-arm64ec')
+            for name in notproton.DXMT_DLLS:
+                self.write(self.root/'dxmt/windows-arm64ec','aarch64-windows/'+name,self.builtin+b'arm64x')
+        self.stack.write_text(json.dumps(stack))
+
+    def test_fex_needs_its_arm64_halves(self):
+        with self.assertRaisesRegex(ValueError,'arm64'):self.prepare(fex=True)
+        self.add_fex()
+        (self.bridge/'aarch64-unix/wineopenxr.so').unlink()
+        with self.assertRaisesRegex(ValueError,'wineopenxr.so'):self.prepare(fex=True)
+        self.assertFalse(self.output.exists())
+        with self.assertRaisesRegex(ValueError,'build id'):self.prepare(fex=True,fex_build=notproton.DEFAULT_BUILD)
+
+    def test_fex_lays_arm64_native_halves_beside_the_emulated_pe(self):
+        self.add_fex()
+        out=self.prepare(fex=True,variants_field=True)
+        bridge=out/'variants/bridge'
+        self.assertEqual((bridge/'aarch64-unix/libopenxr_loader.dylib').read_bytes(),b'arm64 loader')
+        self.assertTrue((bridge/'aarch64-unix/wineopenxr.so').is_file())
+        # NotProton registers only aarch64-windows DLLs in a FEX prefix; FEX emulates the x86_64 PE.
+        self.assertEqual((bridge/'aarch64-windows/wineopenxr.dll').read_bytes(),(bridge/'x86_64-windows/wineopenxr.dll').read_bytes())
+        self.assertTrue((out/'variants/dxmt/aarch64-unix/winemetal.so').is_file())
+        for name in notproton.DXMT_DLLS:
+            self.assertEqual((out/'variants/dxmt/aarch64-windows'/name).read_bytes(),self.builtin)
+        variants=records((out/'notproton/variants'/notproton.CONF_NAME).read_text())
+        for name in (notproton.BRIDGE_VARIANT,notproton.DXMT_VARIANT):
+            self.assertEqual(values(variants[name],'build'),[notproton.DEFAULT_BUILD,notproton.DEFAULT_FEX_BUILD])
+        plugins=records((out/'notproton/plugins'/notproton.CONF_NAME).read_text())
+        main=plugins[notproton.PLUGIN]
+        self.assertEqual(values(main,'tools'),['notproton-26.3',*notproton.DEFAULT_FEX_TOOLS])
+        env=dict(v.split('=',1) for v in values(main,'env'))
+        self.assertEqual(env['MWXR_NATIVE_RUNTIME_JSON_ARM64'],str(self.root/'monado/macos-arm64/share/openxr/1/openxr_monado.json'))
+        self.assertEqual(env['MWXR_NATIVE_RUNTIME_JSON'],str(Path(self.artifacts['monado/macos-x86_64'])/'share/openxr/1/openxr_monado.json'))
+        self.assertEqual(values(plugins[notproton.PLUGIN+'_OPENVR'],'tools'),values(main,'tools'))
+        inventory=json.loads((out/'threshold-notproton.json').read_text())
+        self.assertEqual(inventory['fex']['crossover_build'],notproton.DEFAULT_FEX_BUILD)
+        self.assertIsNone(json.loads((notproton.prepare(self.stack,self.bridge,self.loader,self.root/'plain')
+                                      /'threshold-notproton.json').read_text())['fex'])
+
+    def test_fex_prefers_an_arm64ec_dxmt(self):
+        self.add_fex(arm64ec=True)
+        out=self.prepare(fex=True)
+        for name in notproton.DXMT_DLLS:
+            self.assertEqual((out/'variants/dxmt/aarch64-windows'/name).read_bytes(),self.builtin+b'arm64x')
+
+    def test_fex_tools_skip_rows_without_arm64_pieces(self):
+        self.write(Path(self.artifacts['dxmt/macos-x86_64']),'x86_64-unix/winemetal.so',b'..DXMT_STAY_WARPED..')
+        self.add_fex()
+        wine=self.root/'vulkan-wine'
+        for name in notproton.VULKAN_WINE_FILES:
+            self.write(wine,name,self.builtin if name.endswith('.dll') else b'fixture')
+        kk=self.root/'kk'
+        self.write(kk,'lib/libvulkan.1.dylib')
+        self.write(kk,'icd/'+notproton.KK_ICD,json.dumps({'ICD':{'library_path':str(self.write(kk,'lib/libvulkan_kosmickrisp.dylib'))}}).encode())
+        out=self.prepare(fex=True,vulkan_wine=wine,kosmickrisp=kk)
+        variants=records((out/'notproton/variants'/notproton.CONF_NAME).read_text())
+        self.assertEqual(values(variants[notproton.VULKAN_VARIANT],'build'),[notproton.DEFAULT_BUILD])
+        plugins=records((out/'notproton/plugins'/notproton.CONF_NAME).read_text())
+        self.assertEqual(values(plugins[notproton.PLUGIN+'_VULKAN'],'tools'),['notproton-26.3'])
+        # The arm64 DXMT has no foveation, so foveation stays with the Rosetta tool.
+        self.assertEqual(values(plugins[notproton.PLUGIN+'_FOVEATION'],'tools'),['notproton-26.3'])
+        self.write(self.root/'dxmt/macos-arm64','aarch64-unix/winemetal.so',b'..DXMT_STAY_WARPED..')
+        out=self.prepare_again(fex=True)
+        plugins=records((out/'notproton/plugins'/notproton.CONF_NAME).read_text())
+        self.assertEqual(values(plugins[notproton.PLUGIN+'_FOVEATION'],'tools'),['notproton-26.3',*notproton.DEFAULT_FEX_TOOLS])
+
+    @unittest.skipUnless(sys.platform=='darwin','needs clang and otool')
+    def test_dxmt_package_library_beside_winemetal_travels_with_it(self):
+        # A package's winemetal.so finds libthreshold_foveation through @loader_path, so the
+        # library sits beside it and no absolute rpath names it.
+        unix=Path(self.artifacts['dxmt/macos-x86_64'])/'x86_64-unix'
+        lib=unix/'libthreshold_foveation.1.dylib'
+        subprocess.run(['clang','-arch','x86_64','-shared','-x','c','-','-o',str(lib),
+                        '-Wl,-install_name,@rpath/libthreshold_foveation.1.dylib','-Wl,-current_version,0.2.1'],
+                       input=b'int tf(void){return 1;}\n',check=True)
+        subprocess.run(['clang','-arch','x86_64','-shared','-x','c','-','-x','none','-o',str(unix/'winemetal.so'),str(lib),
+                        '-Wl,-rpath,@loader_path/'],input=b'extern int tf(void);int wm(void){return tf();}\n',check=True)
+        out=self.prepare()
+        self.assertTrue((out/'variants/dxmt/x86_64-unix/libthreshold_foveation.1.dylib').is_file())
+        self.assertEqual(json.loads((out/'threshold-notproton.json').read_text())['dxmt_libraries'],
+                         ['libthreshold_foveation.1.dylib'])
 
     def test_rejects_existing_output_missing_inputs_and_bad_ids(self):
         self.output.mkdir(parents=True)

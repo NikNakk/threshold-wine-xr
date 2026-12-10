@@ -21,6 +21,7 @@ extern "C" {
 }
 #endif
 #include <d3d11.h>
+#include <d3d12.h>
 #include <vulkan/vulkan_core.h>
 #ifdef __cplusplus
 extern "C" {
@@ -49,7 +50,10 @@ struct is_available_instance_function_openxr_params {
 
 // win32_time_enabled: XR_KHR_win32_convert_performance_counter_time, served
 // by the native XR_KHR_convert_timespec_time functions below.
-typedef struct { XrInstance host_instance; void *required_metal_device; uint32_t d3d11_enabled; uint32_t vulkan_enabled, vulkan2_enabled;
+enum mw_graphics_api { MW_GRAPHICS_D3D11, MW_GRAPHICS_VULKAN, MW_GRAPHICS_D3D12 };
+typedef struct { XrInstance host_instance; void *required_metal_device; uint32_t d3d11_enabled, d3d12_enabled;
+    XrSystemId d3d12_system; LUID d3d12_adapter;
+    uint32_t vulkan_enabled, vulkan2_enabled;
     uint32_t vulkan_requirements_called; VkInstance vulkan_instance; VkPhysicalDevice vulkan_physical;
     uint32_t win32_time_enabled; void *native_timespec_to_time; void *native_time_to_timespec;
     uint32_t display_distortion_enabled; // XR_MNDX_display_distortion, passed through natively
@@ -61,7 +65,7 @@ typedef struct { XrInstance host_instance; void *required_metal_device; uint32_t
     uint32_t gaze_foveation; // MWXR_GAZE_FOVEATION: bridge-built rate maps centred on Monado gaze
 } wine_XrInstance;
 typedef struct { XrSession host_session; wine_XrInstance *instance; void *metal_device;
-    void *metal_queue; void *metal_event; uint64_t fence_value; void *graphics; uint32_t vulkan;
+    void *metal_queue; void *metal_event; uint64_t fence_value; void *graphics; uint32_t graphics_api;
 } wine_XrSession;
 // copy_source/copy_target are set only for the duration of a release that
 // uses an explicit graphics copy fallback (native MTLTexture objects).
