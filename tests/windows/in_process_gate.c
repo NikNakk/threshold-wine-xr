@@ -57,6 +57,13 @@ int main(void)
     ci.enabledExtensionCount = 1;
     ci.enabledExtensionNames = &unsupported;
     if (create(&ci, &recreated) != XR_ERROR_EXTENSION_NOT_PRESENT || recreated != XR_NULL_HANDLE) return 10;
+    // A D3D11 instance must come up even when foveation is asked for and the runtime has none.
+    const char *d3d11 = "XR_KHR_D3D11_enable";
+    ci.enabledExtensionNames = &d3d11;
+    XrResult d3d11_result = create(&ci, &recreated);
+    printf("d3d11=%d\n", d3d11_result);
+    if (XR_FAILED(d3d11_result)) return 12;
+    if (XR_FAILED(destroy(recreated))) return 13;
     FreeLibrary(dll);
     return XR_FAILED(result) || XR_FAILED(property_result) || XR_FAILED(destroy_result);
 }

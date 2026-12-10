@@ -208,30 +208,27 @@ XrResult wine_xrCreateInstance(const XrInstanceCreateInfo *info, XrInstance *ins
             fprintf(stderr, "wineopenxr: Monado image maps for the Vulkan driver\n");
         }
     }
+    // The provider only adds foveation: when it cannot run, the game still gets VR without it.
     if (wants_provider) {
         const char *positions = getenv("DXMT_RATE_MAP_POSITION"), *reads = getenv("DXMT_RATE_MAP_READ");
-        const char *stay = getenv("DXMT_STAY_WARPED");
+        const char *stay = getenv("DXMT_STAY_WARPED"), *fixed = getenv("MWXR_GAZE_FOVEATION_FIXED");
         // The final imported image is excluded from mapped passes only when
         // the read/layout integration is active. Reject incomplete settings.
         if (!positions || strcmp(positions, "1") || !reads || strcmp(reads, "1") || !stay || strcmp(stay, "external")) {
-            fprintf(stderr, "wineopenxr: Monado provider requires DXMT_RATE_MAP_POSITION=1 DXMT_RATE_MAP_READ=1 DXMT_STAY_WARPED=external\n");
-            pthread_mutex_unlock(&instance_mutex);
-            return XR_ERROR_FEATURE_UNSUPPORTED;
-        }
+            fprintf(stderr, "wineopenxr: Monado provider requires DXMT_RATE_MAP_POSITION=1 DXMT_RATE_MAP_READ=1 DXMT_STAY_WARPED=external; off\n");
+            wants_provider = 0;
         // Preserve application-owned explicit transport; this provider is only
         // the bridge's opt-in implicit scene map source.
-        if (wrapper->foveation_extensions || wrapper->foveation_d3d11_enabled ||
-            wrapper->gaze_foveation != 1 || !native_extension_present(XR_MNDX_FOVEATION_METAL_EXTENSION_NAME)) {
-            fprintf(stderr, "wineopenxr: Monado foveation provider unavailable (application foveation, no gaze foveation or no runtime map extension)\n");
-            pthread_mutex_unlock(&instance_mutex);
-            return XR_ERROR_FEATURE_UNSUPPORTED;
+        } else if (wrapper->foveation_extensions || wrapper->foveation_d3d11_enabled ||
+                   wrapper->gaze_foveation != 1 || !native_extension_present(XR_MNDX_FOVEATION_METAL_EXTENSION_NAME)) {
+            fprintf(stderr, "wineopenxr: Monado foveation provider unavailable (application foveation, no gaze foveation or no runtime map extension); off\n");
+            wants_provider = 0;
+        } else if ((!fixed || strcmp(fixed, "1")) && !native_extension_present("XR_META_foveation_eye_tracked")) {
+            fprintf(stderr, "wineopenxr: Monado foveation provider needs eye tracking (XR_META_foveation_eye_tracked) or MWXR_GAZE_FOVEATION_FIXED=1; off\n");
+            wants_provider = 0;
         }
-        const char *fixed = getenv("MWXR_GAZE_FOVEATION_FIXED");
-        if ((!fixed || strcmp(fixed, "1")) && !native_extension_present("XR_META_foveation_eye_tracked")) {
-            fprintf(stderr, "wineopenxr: Monado foveation provider needs eye tracking (XR_META_foveation_eye_tracked) or MWXR_GAZE_FOVEATION_FIXED=1\n");
-            pthread_mutex_unlock(&instance_mutex);
-            return XR_ERROR_EXTENSION_NOT_PRESENT;
-        }
+    }
+    if (wants_provider) {
         native_names[native_count++] = XR_MNDX_FOVEATION_METAL_EXTENSION_NAME;
         wrapper->monado_foveation_provider = !strcmp(provider, "monado-angular") ? 2 : 1;
     }
