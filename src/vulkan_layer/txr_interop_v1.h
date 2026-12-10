@@ -24,6 +24,13 @@
 #define TXR_INTEROP_V1_SEMAPHORE_MAGIC 0x5458520000000000ull
 #define TXR_INTEROP_V1_SEMAPHORE_MASK 0xffffff0000000000ull
 #define TXR_INTEROP_V1_TOKEN_MAX 0x7fffffffu
+/* Set as an image view's private data (vkSetPrivateData), this asks the layer for the
+ * view's MTLTexture: the layer stores the texture's id in its place, or 0 when it has
+ * none, and a vkGetPrivateData on the same slot reads it. The texture is borrowed and
+ * lives as long as the view. Windows code reaches it this way through an unmodified
+ * winevulkan, which hides VK_EXT_metal_objects but passes private data through. Without
+ * the layer the marker itself reads back. */
+#define TXR_INTEROP_V1_EXPORT_TEXTURE_MARKER 0x5458524d544c5458ull /* 'TXRMTLTX' */
 
 #ifdef __cplusplus
 extern "C" {

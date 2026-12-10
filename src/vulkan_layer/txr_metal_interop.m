@@ -374,11 +374,58 @@ static VKAPI_ATTR void VKAPI_CALL DestroySemaphore(VkDevice device, VkSemaphore 
         fprintf(stderr, "txr-layer: selftest event token %u signaledValue=%llu\n", token, (unsigned long long)event.signaledValue);
 }
 
+// --- texture export ---------------------------------------------------------------------------
+static VkResult set_private(VkDevice device, VkObjectType type, uint64_t handle, VkPrivateDataSlot slot,
+                            uint64_t data, const char *name)
+{
+    Dev *d = dev_of(device);
+    PFN_vkSetPrivateData next = (PFN_vkSetPrivateData)d->gdpa(device, name);
+    if (!next) return VK_ERROR_EXTENSION_NOT_PRESENT;
+    if (data != TXR_INTEROP_V1_EXPORT_TEXTURE_MARKER || type != VK_OBJECT_TYPE_IMAGE_VIEW)
+        return next(device, type, handle, slot, data);
+    uint64_t texture = 0;
+    PFN_vkExportMetalObjectsEXT export_objects = d->metal ?
+        (PFN_vkExportMetalObjectsEXT)d->gdpa(device, "vkExportMetalObjectsEXT") : NULL;
+    if (export_objects) {
+        VkExportMetalTextureInfoEXT info = {VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT, NULL,
+            VK_NULL_HANDLE, (VkImageView)handle, VK_NULL_HANDLE, VK_IMAGE_ASPECT_PLANE_0_BIT};
+        VkExportMetalObjectsInfoEXT objects = {VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT, &info};
+        export_objects(device, &objects);
+        texture = (uint64_t)(uintptr_t)info.mtlTexture;
+        if (verbose > 1 && info.mtlTexture) {
+            // Debugging only: the centre pixel, to check what the caller rendered.
+            id<MTLTexture> t = info.mtlTexture;
+            uint32_t pixel = 0;
+            id<MTLBuffer> buffer = [t.device newBufferWithLength:4 options:MTLResourceStorageModeShared];
+            id<MTLCommandQueue> queue = [t.device newCommandQueue];
+            id<MTLCommandBuffer> cb = [queue commandBuffer];
+            id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+            if (t.sampleCount == 1 && t.pixelFormat != MTLPixelFormatInvalid) {
+                [blit copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(t.width / 2, t.height / 2, 0)
+                           sourceSize:MTLSizeMake(1, 1, 1) toBuffer:buffer destinationOffset:0
+                  destinationBytesPerRow:4 destinationBytesPerImage:4];
+            }
+            [blit endEncoding]; [cb commit]; [cb waitUntilCompleted];
+            memcpy(&pixel, buffer.contents, 4);
+            fprintf(stderr, "txr-layer: exported texture %ux%u format %lu centre 0x%08x\n", (unsigned)t.width,
+                    (unsigned)t.height, (unsigned long)t.pixelFormat, pixel);
+        }
+    }
+    return next(device, type, handle, slot, texture);
+}
+static VKAPI_ATTR VkResult VKAPI_CALL SetPrivateData(VkDevice device, VkObjectType type, uint64_t handle,
+                                                     VkPrivateDataSlot slot, uint64_t data)
+{ return set_private(device, type, handle, slot, data, "vkSetPrivateData"); }
+static VKAPI_ATTR VkResult VKAPI_CALL SetPrivateDataEXT(VkDevice device, VkObjectType type, uint64_t handle,
+                                                        VkPrivateDataSlot slot, uint64_t data)
+{ return set_private(device, type, handle, slot, data, "vkSetPrivateDataEXT"); }
+
 // --- proc addresses ------------------------------------------------------------------------------
 static PFN_vkVoidFunction device_intercept(const char *n)
 {
 #define I(f) if (!strcmp(n, "vk" #f)) return (PFN_vkVoidFunction)f;
     I(DestroyDevice) I(CreateImage) I(DestroyImage) I(CreateSemaphore) I(DestroySemaphore)
+    I(SetPrivateData) I(SetPrivateDataEXT)
 #undef I
     return NULL;
 }
@@ -405,7 +452,8 @@ EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion(VkN
 {
     const char *test = getenv("TXR_LAYER_SELFTEST"), *quiet = getenv("TXR_LAYER_QUIET");
     selftest = test && *test == '1';
-    verbose = !(quiet && *quiet == '1');
+    const char *debug = getenv("TXR_LAYER_DEBUG");
+    verbose = (quiet && *quiet == '1') ? 0 : (debug && *debug == '1') ? 2 : 1;
     if (v->loaderLayerInterfaceVersion < 2) return VK_ERROR_INITIALIZATION_FAILED;
     v->loaderLayerInterfaceVersion = 2;
     v->pfnGetInstanceProcAddr = GetInstanceProcAddr;
