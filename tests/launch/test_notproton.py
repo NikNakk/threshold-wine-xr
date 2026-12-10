@@ -181,7 +181,12 @@ class NotProton(unittest.TestCase):
         for name in notproton.LAYER_FILES:self.write(self.bridge,'x86_64-unix/'+name)
         zink=self.root/'zink'
         for name in notproton.ZINK_DLLS:self.write(zink,name)
-        with self.assertRaisesRegex(ValueError,'Zink'):self.prepare(kosmickrisp=kk,zink=zink)
+        # A Zink without the layer's private-data export needs the Vulkan Wine build.
+        with self.assertRaisesRegex(ValueError,'Zink cannot export'):self.prepare(kosmickrisp=kk,zink=zink)
+        self.write(zink,'libgallium_wgl.dll',b'zink '+notproton.ZINK_LAYER_EXPORT+b' export')
+        out=notproton.prepare(self.stack,self.bridge,self.loader,self.output.with_name('zink'),kosmickrisp=kk,zink=zink)
+        self.assertIn(notproton.PLUGIN+'_OPENGL',records((out/'notproton/plugins'/notproton.CONF_NAME).read_text()))
+        self.assertTrue((out/'opengl/libgallium_wgl.dll').is_file())
         out=self.prepare(kosmickrisp=kk)
         # The loader becomes the runner's libMoltenVK.dylib; no Wine module is replaced.
         variants=records((out/'notproton/variants'/notproton.CONF_NAME).read_text())
