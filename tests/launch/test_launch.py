@@ -36,6 +36,11 @@ class LaunchTests(unittest.TestCase):
     def calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
+    def assert_active_runtime_registration(self, call, manifest):
+        self.assertEqual(call['prefix'], str(self.prefix))
+        self.assertEqual(call['args'], ['reg', 'add', 'HKLM\\Software\\Khronos\\OpenXR\\1',
+            '/v', 'ActiveRuntime', '/t', 'REG_SZ', '/d', manifest, '/f'])
+
     def test_installer_initializes_only_selected_prefix_and_preserves_arguments(self):
         setup = self.base / 'Steam Setup.exe'; setup.touch()
         result = self.run_script('install-windows-steam.zsh', setup, '/S')
@@ -82,7 +87,7 @@ class LaunchTests(unittest.TestCase):
         result=self.run_script('run-in-process-openxr.zsh','C:\\Games\\game.exe','argument with spaces')
         self.assertEqual(result.returncode,0,result.stderr)
         calls=self.calls()
-        self.assertEqual(calls[0]['args'][:2],['reg','add'])
+        self.assert_active_runtime_registration(calls[0], 'C:\\openxr\\wineopenxr64.json')
         self.assertEqual(calls[-1]['args'],['C:\\Games\\game.exe','argument with spaces'])
         manifest=json.loads((self.prefix/'drive_c/openxr/wineopenxr64.json').read_text())
         self.assertEqual(manifest['runtime']['library_path'],'C:\\windows\\system32\\wineopenxr.dll')
@@ -105,9 +110,11 @@ class LaunchTests(unittest.TestCase):
             MWXR_XRIZER_ROOT=str(xrizer),MWXR_FOVEATION='off',MWXR_VULKAN='',MWXR_DESKTOP_MIRROR='window')
         result=self.run_script('run-openvr-game.zsh','game.exe','argument with spaces')
         self.assertEqual(result.returncode,0,result.stderr)
+        calls=self.calls()
+        self.assert_active_runtime_registration(calls[1], 'C:\\openxr\\wineopenxr64.json')
         manifest=json.loads((self.prefix/'drive_c/users/tester/AppData/Local/openvr/openvrpaths.vrpath').read_text())
         self.assertEqual(manifest['runtime'],['Z:'+str(xrizer).replace('/',chr(92))])
-        self.assertEqual(self.calls()[-1]['args'],['game.exe','argument with spaces'])
+        self.assertEqual(calls[-1]['args'],['game.exe','argument with spaces'])
         self.assertTrue((self.prefix/'drive_c/windows/system32/openxr_loader.dll').is_file())
 
 if __name__ == '__main__': unittest.main()

@@ -161,6 +161,13 @@ static int run_case(ID3D11Device *device, ID3D11DeviceContext *context, Graphics
         return 0;
     }
     check(image.zero_copy && !image.copy_source, "D3D11 texture refers to the native allocation", kind, 0, 0);
+#ifdef MWXR_DXMT_TARGET_FOVEATION
+    if (kind == PROBE_PRIVATE_2D && !strcmp(interop->name(), "dxmt")) {
+        check(SUCCEEDED(interop->set_frame_rate_map(nullptr)), "DXMT clears frame rate map", kind, 0, 0);
+        check(interop->supports_target_foveation() && SUCCEEDED(interop->set_target_foveation(image.texture, nullptr)),
+              "DXMT clears render target rate map", kind, 0, 0);
+    }
+#endif
     // Forward: D3D11 renders, the completion event orders it, native reads the same object.
     for (unsigned slice = 0; slice < slices; ++slice) {
         D3D11_RENDER_TARGET_VIEW_DESC view = {DXGI_FORMAT_R8G8B8A8_UNORM};

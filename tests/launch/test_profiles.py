@@ -4,6 +4,7 @@ import json
 import importlib.util
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -50,6 +51,48 @@ class Profiles(unittest.TestCase):
         self.assertFalse(self.prefix.exists())
         self.assertFalse((self.wine/'bridge').exists())
         with self.assertRaisesRegex(ValueError,'new output'):self.prepare()
+
+    @unittest.skipUnless(sys.platform=='darwin','requires Mach-O tools')
+    def test_packaged_dxmt_companion_is_required_and_covered_by_inventory(self):
+        unix=Path(json.loads(self.stack.read_text())['artifacts']['dxmt/macos-x86_64'])/'x86_64-unix'
+        library=unix/'libthreshold_foveation.1.dylib'
+        command=['clang','-arch','x86_64','-shared','-x','c','-']
+        subprocess.run(command+['-o',str(library),'-Wl,-install_name,@rpath/'+library.name,'-Wl,-current_version,0.6.0'],
+                       input=b'int tf(void){return 1;}',check=True)
+        subprocess.run(command+['-x','none',str(library),'-o',str(unix/'winemetal.so'),'-Wl,-rpath,@loader_path/'],
+                       input=b'extern int tf(void);int wm(void){return tf();}',check=True)
+        outside=self.write(self.root,'original-library')
+        (self.wine/'lib/wine/x86_64-unix'/library.name).symlink_to(outside)
+        saved=library.rename(unix/'saved')
+        with self.assertRaisesRegex(ValueError,'missing foveation library'):
+            self.prepare()
+        self.assertFalse(self.output.exists())
+        saved.rename(library)
+        stack=self.prepare()
+        installed=self.output/'wine/lib/wine/x86_64-unix'/library.name
+        self.assertEqual(outside.read_bytes(),b'fixture')
+        self.assertFalse(installed.is_symlink())
+        self.assertEqual(stack['windows_xr']['dxmt_libraries'],[library.name])
+        self.assertIn(str(installed),stack['windows_xr']['file_hashes'])
+        profiles.public_environment(stack)
+        installed.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError,'changed'):
+            profiles.public_environment(stack)
+
+    def test_loader_and_bridge_copies_leave_linked_files_alone(self):
+        outside=self.write(self.root,'original',b'original')
+        for name in ('x86_64-unix/wineopenxr.so','x86_64-windows/openxr_loader.dll'):
+            (self.wine/'lib/wine'/name).symlink_to(outside)
+        self.prepare()
+        self.assertEqual(outside.read_bytes(),b'original')
+
+    def test_loader_directory_cannot_redirect_writes(self):
+        self.write(self.bridge,'lib/libopenxr_loader.dylib')
+        (self.wine/'lib/wine/lib').symlink_to(self.root)
+        with self.assertRaisesRegex(ValueError,'outside the staging area'):
+            self.prepare()
+        self.assertFalse((self.root/'libopenxr_loader.dylib').exists())
+        self.assertFalse(self.output.exists())
 
     def test_inherited_native_redirects_are_removed(self):
         env=profiles.launch_environment(self.prepare(),{'MWXR_LSTEAMCLIENT':'1','DYLD_INSERT_LIBRARIES':'private','PATH':'test','MWXR_ALYX':'native'})

@@ -302,16 +302,22 @@ def bundle_private_libraries(binary,source_dir=None):
     # absolute rpaths go: the module's own @loader_path entries then find it in the runner.
     if not is_macho(binary):return []
     absolute=[value for value in rpaths(binary) if value.startswith('/')]
-    search=[*absolute,*([str(source_dir)] if source_dir else [])]
+    search=[*([str(source_dir)] if source_dir else []),*absolute]
     bundled=[]
     for row in subprocess.check_output(['otool','-L',str(binary)],text=True).splitlines()[1:]:
         dependency=row.strip().split(' (compatibility')[0]
         name=dependency.removeprefix('@rpath/')
         if dependency==name or '/' in name or not name.endswith('.dylib'):continue
         found=next((Path(d)/name for d in search if (Path(d)/name).exists()),None)
-        if not found:continue
+        if not found:
+            if name.startswith('libthreshold_foveation'):
+                raise ValueError('DXMT requires a missing foveation library: '+name)
+            continue
         target=binary.parent/name
         require_shared_bindings(found.resolve())
+        # A cloned Wine base may link to the user's installation. Replace the
+        # staging link itself, never copy through it into the original runner.
+        if target.is_symlink():target.unlink()
         shutil.copy2(found.resolve(),target)
         subprocess.run(['install_name_tool','-id','@rpath/'+name,str(target)],check=True)
         subprocess.run(['codesign','--force','--sign','-',str(target)],check=True)

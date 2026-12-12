@@ -18,6 +18,22 @@ spec = importlib.util.spec_from_loader(loader.name, loader)
 g = importlib.util.module_from_spec(spec)
 loader.exec_module(g)
 g.LOGGER.setLevel(logging.WARNING)
+# Proton parses every command in the SDK registry before filtering extensions.
+# Teach its trace formatter about newer scalar parameters without changing the
+# vendored generator, generated function signatures or pointer formatting.
+_proton_format = g.XrParam._set_format_string
+
+def format_parameter(param):
+    if not param.is_pointer() and not param.is_static_array():
+        if param.type == 'double':
+            param.format_str, param.format_conv = '%f', None
+            return
+        if param.type == 'XrCameraImageIdBD' and param.type_info['data'].type == 'uint64_t':
+            param.format_str, param.format_conv = '0x%s', 'wine_dbgstr_longlong({0})'
+            return
+    _proton_format(param)
+
+g.XrParam._set_format_string = format_parameter
 g.WINE_XR_VERSION = (1, 0)
 g.NOT_OUR_FUNCTIONS = g.NOT_OUR_FUNCTIONS + ["xrCreateApiLayerInstance"]
 # Generate Windows D3D11/Vulkan and internal native Metal structures. Win32
