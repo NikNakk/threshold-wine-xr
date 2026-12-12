@@ -12,7 +12,7 @@ if [[ ! -f "$sdk/.complete" ]] || [[ $(cat "$sdk/.complete") != "$identity" ]]; 
      wine_env=(CC="clang -arch x86_64" CXX="clang++ -arch x86_64" --build=x86_64-apple-darwin)
    fi
    "$wine/configure" "${wine_env[@]}" --prefix="$sdk" --enable-archs=x86_64 --disable-tests \
-    --without-x --without-gstreamer --without-sdl --without-cups --without-sane \
+    --without-x --without-freetype --without-gnutls --without-gstreamer --without-sdl --without-cups --without-sane \
     --without-usb --without-v4l2 --without-pcap --without-krb5 --without-gphoto \
     --without-capi --without-netapi --without-opencl --without-ffmpeg
    make -j3 tools/winebuild/winebuild include/all dlls/ntdll/ntdll.so \
