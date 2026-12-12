@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-26
     timeout-minutes: 180
     env:
       INPUT_VERSION: ${{ inputs.version }}
@@ -42,9 +42,7 @@ jobs:
       - name: Install build dependencies
         id: toolchain
         run: |
-          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
-          brew list --versions cmake >/dev/null 2>&1 && brew pin cmake
-          brew install ninja pkgconf bison mingw-w64
+          brew install cmake ninja pkgconf bison mingw-w64
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
           identity=$({ brew list --versions; xcrun clang --version; xcrun --show-sdk-version; } | shasum -a 256 | awk '{print $1}')
           echo "identity=$identity" >> "$GITHUB_OUTPUT"
