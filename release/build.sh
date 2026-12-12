@@ -5,7 +5,7 @@
 set -euo pipefail
 root=$PWD
 : "${RELEASE_WORK:?}" "${VERSION:?}"
-[[ $(uname -m) == x86_64 && $RELEASE_WORK == /* ]] || { echo 'Use an Intel macOS runner and an absolute RELEASE_WORK' >&2; exit 2; }
+[[ $(uname -s) == Darwin && $RELEASE_WORK == /* ]] || { echo 'Use a macOS runner and an absolute RELEASE_WORK' >&2; exit 2; }
 export MACOSX_DEPLOYMENT_TARGET=14.0
 mkdir -p "$RELEASE_WORK/inputs" "$RELEASE_WORK/source-archives"
 python3 - "$root/release/inputs.json" "$RELEASE_WORK" <<'PY2'
