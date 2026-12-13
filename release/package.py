@@ -131,7 +131,7 @@ def package(build,native_loader,native_loader_arm64,windows_loader,source_archiv
         with tempfile.TemporaryDirectory(prefix='bridge-release-') as temporary:
             stage=Path(temporary)/COMPONENT;stage.mkdir()
             if platform=='macos-x86_64':
-                copy_file(Path(build)/'x86_64-unix/wineopenxr.so',stage/'x86_64-unix/wineopenxr.so')
+                copy_file(Path(build)/'wow64/x86_64-unix/wineopenxr.so',stage/'x86_64-unix/wineopenxr.so')
                 copy_file(native_loader,stage/'lib/libopenxr_loader.dylib')
                 for folder in ('scripts','tools'):
                     for path in (root/folder).glob('*'):
@@ -139,11 +139,19 @@ def package(build,native_loader,native_loader_arm64,windows_loader,source_archiv
                 relocate_native(stage)
                 copy_layer(build,stage,platform)
             elif platform=='macos-arm64':
-                copy_file(Path(build)/'aarch64-unix/wineopenxr.so',stage/'aarch64-unix/wineopenxr.so')
+                copy_file(Path(build)/'wow64/aarch64-unix/wineopenxr.so',stage/'aarch64-unix/wineopenxr.so')
                 copy_file(native_loader_arm64,stage/'lib/libopenxr_loader.dylib')
                 relocate_native(stage,platform)
                 copy_layer(build,stage,platform)
             else:
+                for source in ('i386-windows/wineopenxr.dll','openxr_loader.dll'):
+                    binary=stage/'i386-windows'/Path(source).name
+                    copy_file(Path(build)/'wow64'/source,binary)
+                    if 'PE32 executable' not in subprocess.check_output(['file',str(binary)],text=True):
+                        raise ValueError('Expected Win32 binary')
+                    imports=subprocess.check_output(['i686-w64-mingw32-objdump','-p',str(binary)],text=True)
+                    if re.search(r'DLL Name:\s*lib(gcc|stdc\+\+|winpthread)',imports,re.I):
+                        raise ValueError('Unbundled Win32 MinGW runtime')
                 for name in ('wineopenxr.dll',):
                     copy_file(Path(build)/'x86_64-windows'/name,stage/'x86_64-windows'/name)
                 copy_file(Path(build)/'offscreen_unity_window.exe',stage/'offscreen_unity_window.exe')

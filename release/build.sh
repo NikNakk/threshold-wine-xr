@@ -53,6 +53,14 @@ cmake -S "$openxr" -B "$RELEASE_WORK/loader-windows" -G Ninja \
  -DBUILD_WITH_SYSTEM_JSONCPP=OFF -DCMAKE_SHARED_LINKER_FLAGS='-static -static-libgcc -static-libstdc++' \
  -DCMAKE_CXX_FLAGS='-DWINAPI_PARTITION_SYSTEM=0' -DCMAKE_C_FLAGS='-DWINAPI_PARTITION_SYSTEM=0'
 cmake --build "$RELEASE_WORK/loader-windows" --target openxr_loader --parallel 3
+sed -n '/^EXPORTS/,$p' "$openxr/src/loader/openxr-loader.def" > "$RELEASE_WORK/openxr32.def"
+cmake -S "$openxr" -B "$RELEASE_WORK/loader-windows32" -G Ninja \
+ -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=Windows \
+ -DCMAKE_C_COMPILER=i686-w64-mingw32-gcc -DCMAKE_CXX_COMPILER=i686-w64-mingw32-g++ \
+ -DBUILD_TESTS=OFF -DBUILD_API_LAYERS=OFF -DBUILD_LOADER=ON -DDYNAMIC_LOADER=ON \
+ -DBUILD_WITH_SYSTEM_JSONCPP=OFF -DCMAKE_SHARED_LINKER_FLAGS="-static -static-libgcc -static-libstdc++ -Wl,--kill-at,--enable-stdcall-fixup $RELEASE_WORK/openxr32.def" \
+ -DCMAKE_CXX_FLAGS='-DWINAPI_PARTITION_SYSTEM=0' -DCMAKE_C_FLAGS='-DWINAPI_PARTITION_SYSTEM=0'
+cmake --build "$RELEASE_WORK/loader-windows32" --target openxr_loader --parallel 3
 export DXMT_SOURCE_DIR="$RELEASE_WORK/inputs/dxmt" MWXR_WINE_SDK="$sdk" MWXR_WINE_RUNTIME="$sdk"
 export MWXR_WINE_SOURCE="$wine" OPENXR_SOURCE_DIR="$openxr"
 export VULKAN_HEADERS_DIR="$RELEASE_WORK/inputs/vulkan_headers/include"
@@ -61,6 +69,9 @@ export MWXR_WINE_RUNTIME_ARM64="$RELEASE_WORK/wine-arm64-stub"
 export MWXR_NATIVE_LOADER_ARM64="$RELEASE_WORK/loader-native-arm64/src/loader/libopenxr_loader.dylib"
 export MWXR_IN_PROCESS_BUILD="$RELEASE_WORK/bridge"
 zsh scripts/build-in-process-gate.zsh
+export MWXR_WOW64_BUILD="$MWXR_IN_PROCESS_BUILD/wow64"
+zsh scripts/build-wow64.zsh
+cp "$RELEASE_WORK/loader-windows32/src/loader/"*openxr_loader.dll "$MWXR_WOW64_BUILD/openxr_loader.dll"
 zsh scripts/build-graphics-interop-probe.zsh
 MWXR_UEVR_INJECTOR="$RELEASE_WORK/bridge/uevr/mwxr-uevr-inject.exe" zsh scripts/build-uevr-injector.zsh
 windows_loader=$(python3 - "$RELEASE_WORK/loader-windows" <<'PY2'

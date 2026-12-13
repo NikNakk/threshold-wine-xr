@@ -72,7 +72,9 @@ typedef struct { XrSwapchain host_swapchain; wine_XrSession *session; XrSwapchai
     uint32_t monado_profile_applied; // fixed implicit policy is installed once per swapchain
     void *capture_texture; // native MTLTexture being released, for MWXR_CAPTURE_DIR
 } wine_XrSwapchain;
+#ifdef _WIN64
 static inline wine_XrInstance *wine_instance_from_handle(XrInstance h) { return (wine_XrInstance *)h; }
 static inline wine_XrSession *wine_session_from_handle(XrSession h) { return (wine_XrSession *)h; }
 static inline wine_XrSwapchain *wine_swapchain_from_handle(XrSwapchain h) { return (wine_XrSwapchain *)h; }
+#endif
 #define UNIX_CALL(name, params) WINE_UNIX_CALL(unix_##name, params)

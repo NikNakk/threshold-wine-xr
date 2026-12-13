@@ -8,6 +8,27 @@
 #include <vulkan/vulkan_metal.h>
 #include <stdio.h>
 
+#ifndef _WIN64
+#include "wow64_vulkan.h"
+// The native bridge permits one live instance. Only Vulkan query state
+// lives on the guest side. host_instance holds the opaque native wrapper.
+static wine_XrInstance guest_instance;
+static wine_XrInstance *wine_instance_from_handle(XrInstance) { return &guest_instance; }
+extern "C" XrResult WINAPI xrCreateInstance(const XrInstanceCreateInfo *info, XrInstance *out)
+{
+    xrCreateInstance_params p = {info, out, nullptr};
+    if (UNIX_CALL(xrCreateInstance, &p)) return XR_ERROR_RUNTIME_FAILURE;
+    if (XR_SUCCEEDED(p.result)) {
+        guest_instance = {};
+        guest_instance.host_instance = *out;
+        for (unsigned j = 0; j < info->enabledExtensionCount; ++j)
+            if (!strcmp(info->enabledExtensionNames[j], XR_KHR_VULKAN_ENABLE_EXTENSION_NAME))
+                guest_instance.vulkan_enabled = 1;
+    }
+    return p.result;
+}
+#endif
+
 static INIT_ONCE loader_once = INIT_ONCE_STATIC_INIT;
 static PFN_vkGetInstanceProcAddr gipa;
 static BOOL CALLBACK load_vulkan(PINIT_ONCE, PVOID, PVOID *)
@@ -34,7 +55,12 @@ static XrResult vk_result(VkResult r)
 static XrResult native_call(wine_XrInstance *instance, XrSystemId system, uint32_t op,
                             uint64_t object = 0, uint32_t *array_texture = nullptr, uint64_t *out = nullptr)
 {
-    mw_vulkan_native_params p = {instance, system, object, 0, op, 0, XR_ERROR_RUNTIME_FAILURE};
+#ifdef _WIN64
+    auto handle = instance;
+#else
+    auto handle = instance->host_instance;
+#endif
+    mw_vulkan_native_params p = {handle, system, object, 0, op, 0, XR_ERROR_RUNTIME_FAILURE};
     if (UNIX_CALL(mw_vulkan_native, &p)) return XR_ERROR_RUNTIME_FAILURE;
     if (array_texture) *array_texture = p.array_texture;
     if (out) *out = p.out;
@@ -82,7 +108,9 @@ static XrResult extension_string(XrInstance instance, XrSystemId system, uint32_
     *count = (uint32_t)strlen(extensions) + 1;
     if (!capacity) return XR_SUCCESS;
     if (capacity < *count) return XR_ERROR_SIZE_INSUFFICIENT;
+#ifdef _WIN64
     mw_log("wineopenxr: Vulkan required extensions: %s\n", extensions);
+#endif
     memcpy(buffer, extensions, *count);
     return XR_SUCCESS;
 }
@@ -91,7 +119,11 @@ extern "C" XrResult WINAPI xrGetVulkanInstanceExtensionsKHR(XrInstance i, XrSyst
 extern "C" XrResult WINAPI xrGetVulkanDeviceExtensionsKHR(XrInstance i, XrSystemId s, uint32_t n, uint32_t *c, char *b)
 {
     // With the layer, VK_EXT_metal_objects is enabled below Wine, where the application cannot see it.
+#ifdef _WIN64
     bool layer = enabled(i, false) && layer_interop(wine_instance_from_handle(i));
+#else
+    bool layer = true; // Win32 requires the interop layer.
+#endif
     return extension_string(i, s, n, c, b, layer ? "" : VK_EXT_METAL_OBJECTS_EXTENSION_NAME);
 }
 
@@ -140,6 +172,9 @@ static XrResult graphics_device(XrInstance xr, XrSystemId system, VkInstance ins
     auto gdpa = instance_proc<PFN_vkGetDeviceProcAddr>(instance, "vkGetDeviceProcAddr");
     if (!enumerate || !queues || !extensions || !create || !gdpa) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
     bool layer = layer_interop(parent);
+#ifndef _WIN64
+    if (!layer) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+#endif
     uint32_t count = 0;
     VkResult vr = enumerate(instance, &count, nullptr);
     if (vr != VK_SUCCESS || !count) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
@@ -185,6 +220,16 @@ extern "C" XrResult WINAPI xrGetVulkanGraphicsDeviceKHR(XrInstance i, XrSystemId
     if (!enabled(i, false)) return XR_ERROR_FUNCTION_UNSUPPORTED;
     return graphics_device(i, s, v, p);
 }
+static VkImageUsageFlags image_usage(XrSwapchainUsageFlags u)
+{
+    VkImageUsageFlags v = 0;
+    if (u & XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT) v |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if (u & XR_SWAPCHAIN_USAGE_SAMPLED_BIT) v |= VK_IMAGE_USAGE_SAMPLED_BIT;
+    if (u & XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT) v |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    if (u & XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT) v |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    return v;
+}
+#ifdef _WIN64
 extern "C" XrResult WINAPI xrGetVulkanGraphicsDevice2KHR(XrInstance i, const XrVulkanGraphicsDeviceGetInfoKHR *info, VkPhysicalDevice *p)
 {
     if (!enabled(i, true)) return XR_ERROR_FUNCTION_UNSUPPORTED;
@@ -371,15 +416,6 @@ XrResult mw_vk_create_swapchain(XrSession session, const XrSwapchainCreateInfo *
     *out = (XrSwapchain)wrapper;
     return r;
 }
-static VkImageUsageFlags image_usage(XrSwapchainUsageFlags u)
-{
-    VkImageUsageFlags v = 0;
-    if (u & XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT) v |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    if (u & XR_SWAPCHAIN_USAGE_SAMPLED_BIT) v |= VK_IMAGE_USAGE_SAMPLED_BIT;
-    if (u & XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT) v |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-    if (u & XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT) v |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    return v;
-}
 XrResult mw_vk_enumerate_images(XrSwapchain sc, uint32_t capacity, uint32_t *count, XrSwapchainImageBaseHeader *out)
 {
     if (!count || (capacity && !out)) return XR_ERROR_VALIDATION_FAILURE;
@@ -544,3 +580,63 @@ void mw_vk_note_projection(XrSession session, const XrCompositionLayerProjection
         s->gaze_rects[i] = projection->views[i].subImage.imageRect; s->gaze_fovs[i] = projection->views[i].fov;
     }
 }
+#else
+XrResult wow_vk_bind(WowVulkan *s, XrInstance xr, const XrSessionCreateInfo *info, uint64_t *metal)
+{
+    const auto *b = (const XrGraphicsBindingVulkanKHR *)info->next;
+    if (!enabled(xr, false) || !b || !b->instance || !b->device || !b->physicalDevice || b->next)
+        return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    if (!guest_instance.vulkan_requirements_called) return XR_ERROR_GRAPHICS_REQUIREMENTS_CALL_MISSING;
+    if (!load_vulkan() || !layer_interop(&guest_instance)) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    XrResult result = match_device(&guest_instance, info->systemId, b->instance, b->physicalDevice, b->device, true, metal);
+    if (XR_FAILED(result)) return result;
+    auto gdpa = instance_proc<PFN_vkGetDeviceProcAddr>(b->instance, "vkGetDeviceProcAddr");
+    auto queues = instance_proc<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(b->instance, "vkGetPhysicalDeviceQueueFamilyProperties");
+    if (!gdpa || !queues) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    uint32_t count = 0;
+    queues(b->physicalDevice, &count, nullptr);
+    if (b->queueFamilyIndex >= count) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    auto families = (VkQueueFamilyProperties *)calloc(count, sizeof(VkQueueFamilyProperties));
+    if (!families) return XR_ERROR_OUT_OF_MEMORY;
+    queues(b->physicalDevice, &count, families);
+    bool valid = b->queueFamilyIndex < count && b->queueIndex < families[b->queueFamilyIndex].queueCount &&
+                 (families[b->queueFamilyIndex].queueFlags & VK_QUEUE_GRAPHICS_BIT);
+    free(families);
+    if (!valid) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    s->instance = xr;
+    s->device = b->device;
+    s->create = (PFN_vkCreateImage)gdpa(b->device, "vkCreateImage");
+    s->destroy = (PFN_vkDestroyImage)gdpa(b->device, "vkDestroyImage");
+    s->wait = (PFN_vkQueueWaitIdle)gdpa(b->device, "vkQueueWaitIdle");
+    auto get = (PFN_vkGetDeviceQueue)gdpa(b->device, "vkGetDeviceQueue");
+    if (!s->create || !s->destroy || !s->wait || !get) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    get(s->device, b->queueFamilyIndex, b->queueIndex, &s->queue);
+    return s->queue ? XR_SUCCESS : XR_ERROR_GRAPHICS_DEVICE_INVALID;
+}
+
+XrResult wow_vk_import(WowVulkan *s, uint64_t texture, const XrSwapchainCreateInfo &info, VkImage *out)
+{
+    uint32_t array = 0;
+    uint64_t token = 0;
+    XrResult r = native_call(&guest_instance, 0, MW_VK_TEXTURE_TYPE, texture, &array);
+    if (XR_FAILED(r)) return r;
+    r = native_call(&guest_instance, 0, MW_VK_REGISTER_TEXTURE, texture, nullptr, &token);
+    if (XR_FAILED(r)) return r;
+    VkFormat marker[] = {(VkFormat)TXR_INTEROP_V1_IMAGE_MARKER, (VkFormat)token};
+    VkImageFormatListCreateInfo list = {VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, nullptr, 2, marker};
+    VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, &list};
+    ci.imageType = VK_IMAGE_TYPE_2D;
+    ci.format = (VkFormat)info.format;
+    ci.extent = {info.width, info.height, 1};
+    ci.mipLevels = 1;
+    ci.arrayLayers = info.arraySize;
+    ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = image_usage(info.usageFlags);
+    if (array && ci.arrayLayers == 1) ci.usage |= VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+    if (info.usageFlags & XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT) ci.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    r = vk_result(s->create(s->device, &ci, nullptr, out));
+    if (XR_FAILED(r)) native_call(&guest_instance, 0, MW_VK_UNREGISTER, token);
+    return r;
+}
+#endif

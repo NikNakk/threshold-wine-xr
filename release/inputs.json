@@ -5,7 +5,7 @@
   },
   "dxmt": {
     "repository": "NikNakk/dxmt",
-    "revision": "9e55a0d52f23cfa51780462add00511d4c5449e6"
+    "revision": "841b8c46757cf45aa4f6af9812cc78090dcafce7"
   },
   "openxr": {
     "repository": "KhronosGroup/OpenXR-SDK",
