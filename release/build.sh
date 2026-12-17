@@ -1,7 +1,8 @@
 #!/bin/bash
 # Copyright 2026 Nick Kennedy
 # SPDX-License-Identifier: LGPL-2.1-or-later
-# CI-only SDK build. Wine is a build input, never a bridge release payload.
+# CI-only SDK build. Wine is a build input; the only Wine binaries shipped are the
+# per-game DLL fixes in release/game-fixes.json, built from its pinned source and patches.
 set -euo pipefail
 root=$PWD
 : "${RELEASE_WORK:?}" "${VERSION:?}"
@@ -74,6 +75,7 @@ zsh scripts/build-wow64.zsh
 cp "$RELEASE_WORK/loader-windows32/src/loader/"*openxr_loader.dll "$MWXR_WOW64_BUILD/openxr_loader.dll"
 zsh scripts/build-graphics-interop-probe.zsh
 MWXR_UEVR_INJECTOR="$RELEASE_WORK/bridge/uevr/mwxr-uevr-inject.exe" zsh scripts/build-uevr-injector.zsh
+source "$root/release/build-game-fixes.sh"
 windows_loader=$(python3 - "$RELEASE_WORK/loader-windows" <<'PY2'
 from pathlib import Path
 import sys
@@ -84,6 +86,6 @@ PY2
 )
 python3 release/package.py --build "$RELEASE_WORK/bridge" --native-loader "$MWXR_NATIVE_LOADER" \
  --native-loader-arm64 "$MWXR_NATIVE_LOADER_ARM64" \
- --windows-loader "$windows_loader" \
+ --windows-loader "$windows_loader" --game-fixes "$RELEASE_WORK/game-fixes" \
  --source-archives "$RELEASE_WORK/source-archives" --version "$VERSION" \
  --commit "$GITHUB_SHA" --workflow-run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --output dist

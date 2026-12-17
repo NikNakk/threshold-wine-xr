@@ -23,6 +23,32 @@ class Release(unittest.TestCase):
             (root/'escape').symlink_to('/etc/passwd')
             with self.assertRaises(ValueError):package.validate_tree(root)
 
+    def test_game_fixes_ship_both_architectures_with_their_descriptor(self):
+        def pe(path,arch):
+            # A PE32+ header, one section and a load config whose CHPE pointer marks ARM64X.
+            path.parent.mkdir(parents=True,exist_ok=True)
+            data=bytearray(0x400);put=lambda at,value,size:data.__setitem__(slice(at,at+size),value.to_bytes(size,'little'))
+            data[:2]=b'MZ';put(0x3c,0x40,4);data[0x40:0x44]=b'PE\0\0'
+            put(0x44,0x8664 if arch=='x86_64' else 0xAA64,2);put(0x46,1,2);put(0x54,240,2)
+            optional=0x58;put(optional,0x20b,2);put(optional+112+80,0x1000,4);put(optional+112+84,0x140,4)
+            section=optional+240;put(section+8,0x200,4);put(section+12,0x1000,4);put(section+16,0x200,4);put(section+20,0x200,4)
+            put(0x200+0xC8,0x180001000 if arch=='arm64x' else 0,8)
+            path.write_bytes(bytes(data))
+        with tempfile.TemporaryDirectory() as temporary:
+            built,stage=Path(temporary)/'built',Path(temporary)/'stage'
+            pe(built/'earth-vr-wininet/x86_64-windows/wininet.dll','x86_64')
+            pe(built/'earth-vr-wininet/aarch64-windows/wininet.dll','arm64x')
+            package.copy_game_fixes(built,stage,ROOT)
+            self.assertEqual(sorted(str(p.relative_to(stage)) for p in stage.rglob('*') if p.is_file()),
+                ['game-fixes/earth-vr-wininet/aarch64-windows/wininet.dll','game-fixes/earth-vr-wininet/x86_64-windows/wininet.dll',
+                 'game-fixes/game-fixes.json'])
+            package.validate_tree(stage)
+            # An x86_64 DLL in the arm64 slot breaks Wine's own arm64 callers on FEX runners,
+            # and a pure ARM64 one cannot serve the x64 game.
+            for wrong in ('x86_64','arm64'):
+                pe(built/'earth-vr-wininet/aarch64-windows/wininet.dll',wrong)
+                with self.assertRaises(ValueError):package.copy_game_fixes(built,Path(temporary)/wrong,ROOT)
+
     def entries(self):
         return [dict(name=f'threshold-wine-xr-test-{platform}.tar.xz',platform=platform,role=role,sha256='a'*64,size=1)
             for platform,role in package.PLATFORMS.items()]

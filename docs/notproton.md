@@ -93,6 +93,15 @@ Start the native runtime (for example the Monado service) before launching. The 
 
 For a NotProton build that supports the plugin `variants` field, prepare with `--variants-field`. The OpenXR row selects the bridge and DXMT variants, and the Vulkan row selects the Vulkan variant. A conflicting hand-picked variant of the same group causes NotProton to skip the plugin.
 
+## Per-game Wine fixes
+
+Some games need a fixed Wine DLL. [release/game-fixes.json](../release/game-fixes.json) lists them. Each entry names its Steam app IDs, the Wine modules it replaces and the patches in [release/patches/wine](../release/patches/wine). The release workflow builds those modules from the pinned Wine source with the patches applied ([release/build-game-fixes.sh](../release/build-game-fixes.sh)) and ships them in the Windows half under `game-fixes/<id>/`. There are two builds:
+
+- `x86_64-windows`, for Rosetta runners.
+- `aarch64-windows` (ARM64X), for FEX runners, whose arm64 Wine reads builtin DLLs only from that folder. An x86_64 DLL there breaks Wine's own arm64 callers, such as msi and urlmon.
+
+Threshold XR turns each entry into a runner variant offered only for its games: pick it in that game's **Developer** section. Google Earth VR (348250) needs `earth-vr-wininet`, which locks WinINet's child-handle lists. Without it the game crashes shortly after it starts streaming.
+
 ## Vulkan games
 
 A Vulkan game's images reach the runtime through KosmicKrisp, which imports Monado's Metal objects. Wine has to let that through, in one of two ways.

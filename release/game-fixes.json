@@ -1,0 +1,14 @@
+{
+  "schema": "threshold-wine-xr/game-fixes-1",
+  "fixes": [
+    {
+      "id": "earth-vr-wininet",
+      "label": "Earth VR WinINet fix",
+      "variant": "WinINet",
+      "apps": [348250],
+      "modules": ["wininet"],
+      "patches": ["0001-wininet-lock-child-handle-lists.patch"],
+      "dst": "lib/wine"
+    }
+  ]
+}

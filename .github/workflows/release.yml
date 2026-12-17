@@ -46,6 +46,24 @@ jobs:
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
           identity=$({ brew list --versions; xcrun clang --version; xcrun --show-sdk-version; } | shasum -a 256 | awk '{print $1}')
           echo "identity=$identity" >> "$GITHUB_OUTPUT"
+      # ARM64X game-fix DLLs (release/build-game-fixes.sh) need an arm64ec toolchain.
+      - uses: actions/cache@v4
+        id: llvm-mingw
+        with:
+          path: ${{ runner.temp }}/llvm-mingw-20260908-ucrt-macos-universal
+          key: llvm-mingw-20260908-ucrt-macos-universal
+      - name: Install llvm-mingw
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/llvm-mingw-20260908-ucrt-macos-universal"
+          if [[ ! -x "$dir/bin/arm64ec-w64-mingw32-clang" ]]; then
+            curl -fsSL -o "$RUNNER_TEMP/llvm-mingw.tar.xz" \
+              https://github.com/mstorsjo/llvm-mingw/releases/download/20260908/llvm-mingw-20260908-ucrt-macos-universal.tar.xz
+            echo "d1dc5d1ecf3a3ced5ed5544c72f1acd0c8e84eb3024d520ecc6b143eec62a149  $RUNNER_TEMP/llvm-mingw.tar.xz" | shasum -a 256 -c -
+            tar -xJf "$RUNNER_TEMP/llvm-mingw.tar.xz" -C "$RUNNER_TEMP"
+            rm "$RUNNER_TEMP/llvm-mingw.tar.xz"
+          fi
+          echo "LLVM_MINGW=$dir" >> "$GITHUB_ENV"
       - uses: actions/cache/restore@v4
         id: sdk-cache
         with:
@@ -116,4 +134,4 @@ jobs:
             exit 1
           fi
           gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "Threshold Wine XR ${tag#threshold-}" --notes 'Paired Windows/macOS bridge preview for Windows Steam. Includes corresponding source, dependency pins, SHA256SUMS and threshold-release.json. Wine, DXMT, xrizer and Monado are supplied separately.'
+            --title "Threshold Wine XR ${tag#threshold-}" --notes 'Paired Windows/macOS bridge preview for Windows Steam. Includes corresponding source, dependency pins, SHA256SUMS and threshold-release.json. Wine, DXMT, xrizer and Monado are supplied separately, apart from the per-game Wine DLL fixes in game-fixes/, built from the pinned Wine source and release/patches/wine.'

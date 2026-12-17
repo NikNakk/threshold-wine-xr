@@ -22,6 +22,10 @@ TOKEN=re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,159}\Z')
 PLATFORMS={'macos-x86_64':'wine-unix','macos-arm64':'wine-unix','windows-x86_64':'wine-dlls'}
 UNIX_ARCHES={'macos-x86_64':('x86_64','x86_64-unix'),'macos-arm64':('arm64','aarch64-unix')}
 UEVR_FILES=('mwxr-uevr-inject.exe','mwxr-uevr-exit-guard.dll')
+# Per-game Wine DLL fixes (release/game-fixes.json), shipped in the Windows half under
+# game-fixes/<id>/<arch>/. FEX runners need ARM64X builds; Rosetta runners take x86_64.
+GAME_FIXES='release/game-fixes.json'
+GAME_FIX_ARCHES={'x86_64-windows':'x86_64','aarch64-windows':'arm64x'}
 DENIED={'steam.exe','steam_osx','steamclient.dll','steamclient64.dll','steamclient.dylib',
         'lsteamclient.dll','lsteamclient.so','steam_api.dll','steam_api64.dll','libsteam_api.dylib','ntdll.so','ntdll.dll'}
 
@@ -79,6 +83,39 @@ def relocate_native(root,platform='macos-x86_64'):
         subprocess.run(['codesign','--force','--sign','-',str(path)],check=True)
         subprocess.run(['codesign','--verify',str(path)],check=True)
 
+def pe_arch(path):
+    """x86_64, arm64x (ARM64 header plus CHPE metadata, as Wine's arm64ec builds are), arm64 or other."""
+    data=Path(path).read_bytes()
+    offset=int.from_bytes(data[0x3c:0x40],'little') if data[:2]==b'MZ' else -1
+    if offset<0 or data[offset:offset+4]!=b'PE\0\0':raise ValueError('Not a PE image: '+str(path))
+    machine=int.from_bytes(data[offset+4:offset+6],'little')
+    if machine==0x8664:return 'x86_64'
+    if machine!=0xAA64:return 'other'
+    sections=int.from_bytes(data[offset+6:offset+8],'little');optional=offset+24
+    optional_size=int.from_bytes(data[offset+20:offset+22],'little')
+    if int.from_bytes(data[optional:optional+2],'little')!=0x20b:return 'arm64'
+    load_rva,load_size=(int.from_bytes(data[optional+112+10*8+i:optional+112+10*8+i+4],'little') for i in (0,4))
+    for index in range(sections):
+        header=optional+optional_size+40*index
+        size,rva,raw_size,raw=(int.from_bytes(data[header+i:header+i+4],'little') for i in (8,12,16,20))
+        if load_size>0xC8 and rva<=load_rva<rva+max(size,raw_size):
+            chpe=raw+load_rva-rva+0xC8
+            return 'arm64x' if int.from_bytes(data[chpe:chpe+8],'little') else 'arm64'
+    return 'arm64'
+
+def copy_game_fixes(built,stage,root):
+    descriptor=json.loads((Path(root)/GAME_FIXES).read_text())
+    if descriptor.get('schema')!='threshold-wine-xr/game-fixes-1':raise ValueError('Unknown game-fixes schema')
+    for fix in descriptor['fixes']:
+        if not TOKEN.fullmatch(fix['id']) or not fix['modules'] or not fix['apps']:raise ValueError('Invalid game fix')
+        for module in fix['modules']:
+            if not TOKEN.fullmatch(module):raise ValueError('Invalid game-fix module')
+            for arch,expected in GAME_FIX_ARCHES.items():
+                target=stage/'game-fixes'/fix['id']/arch/f'{module}.dll'
+                copy_file(Path(built)/fix['id']/arch/target.name,target)
+                if pe_arch(target)!=expected:raise ValueError(f'Expected the {arch} build of {module}.dll for {fix["id"]}')
+    copy_file(Path(root)/GAME_FIXES,stage/'game-fixes/game-fixes.json')
+
 def archive_tree(root,target):
     validate_tree(root)
     def normalize(info):
@@ -119,7 +156,7 @@ def copy_layer(build,stage,platform):
             raise ValueError('Unexpected Vulkan layer dependency: '+dependency)
     subprocess.run(['codesign','--force','--sign','-',str(layer)],check=True)
 
-def package(build,native_loader,native_loader_arm64,windows_loader,source_archives,version,commit,workflow_run,output):
+def package(build,native_loader,native_loader_arm64,windows_loader,game_fixes,source_archives,version,commit,workflow_run,output):
     root=Path(__file__).resolve().parents[1]
     if not TOKEN.fullmatch(version):raise ValueError('Invalid version')
     if subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()!=commit:
@@ -159,6 +196,7 @@ def package(build,native_loader,native_loader_arm64,windows_loader,source_archiv
                 # The UEVR injector and the exit guard it loads into the game (docs/uevr.md).
                 uevr=[stage/'uevr'/name for name in UEVR_FILES]
                 for path in uevr:copy_file(Path(build)/'uevr'/path.name,path)
+                copy_game_fixes(game_fixes,stage,root)
                 for path in [stage/'x86_64-windows/wineopenxr.dll',stage/'openxr_loader.dll',stage/'offscreen_unity_window.exe',*uevr]:
                     if 'PE32+ executable' not in subprocess.check_output(['file',str(path)],text=True):
                         raise ValueError('Expected Win64 binary')
@@ -190,5 +228,5 @@ def package(build,native_loader,native_loader_arm64,windows_loader,source_archiv
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
-    for name in ('build','native-loader','native-loader-arm64','windows-loader','source-archives','version','commit','workflow-run','output'):parser.add_argument('--'+name,required=True)
+    for name in ('build','native-loader','native-loader-arm64','windows-loader','game-fixes','source-archives','version','commit','workflow-run','output'):parser.add_argument('--'+name,required=True)
     package(**vars(parser.parse_args()))

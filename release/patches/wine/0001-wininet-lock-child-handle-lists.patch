@@ -1,0 +1,147 @@
+From 682225fd52b7cdff6903fd504ef7c1a4bec74a64 Mon Sep 17 00:00:00 2001
+From: Nick Kennedy <code@nick-kennedy.com>
+Date: Sun, 15 Nov 2026 16:10:39 +0000
+Subject: [PATCH] Wininet lock child handle lists
+
+From macos-wine-xr patches/crossover/0011-wininet-lock-child-handle-lists.patch.
+---
+ dlls/wininet/ftp.c      |  6 +++---
+ dlls/wininet/http.c     |  4 ++--
+ dlls/wininet/internet.c | 28 +++++++++++++++++++++++++++-
+ dlls/wininet/internet.h |  1 +
+ 4 files changed, 33 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/wininet/ftp.c b/dlls/wininet/ftp.c
+index f3f586c..ad42011 100644
+--- a/dlls/wininet/ftp.c
++++ b/dlls/wininet/ftp.c
+@@ -1350,7 +1350,7 @@ static HINTERNET FTP_FtpOpenFileW(ftp_session_t *lpwfs,
+ 
+         WININET_AddRef( &lpwfs->hdr );
+         lpwh->lpFtpSession = lpwfs;
+-        list_add_head( &lpwfs->hdr.children, &lpwh->hdr.entry );
++        add_child_object( &lpwfs->hdr, &lpwh->hdr );
+ 	
+ 	/* Indicate that a download is currently in progress */
+ 	lpwfs->download_in_progress = lpwh;
+@@ -2470,7 +2470,7 @@ HINTERNET FTP_Connect(appinfo_t *hIC, LPCWSTR lpszServerName,
+ 
+     WININET_AddRef( &hIC->hdr );
+     lpwfs->lpAppInfo = hIC;
+-    list_add_head( &hIC->hdr.children, &lpwfs->hdr.entry );
++    add_child_object( &hIC->hdr, &lpwfs->hdr );
+ 
+     if(hIC->proxy && hIC->accessType == INTERNET_OPEN_TYPE_PROXY) {
+         if(wcschr(hIC->proxy, ' '))
+@@ -3566,7 +3566,7 @@ static HINTERNET FTP_ReceiveFileList(ftp_session_t *lpwfs, INT nSocket, LPCWSTR
+ 
+             WININET_AddRef( &lpwfs->hdr );
+             lpwfn->lpFtpSession = lpwfs;
+-            list_add_head( &lpwfs->hdr.children, &lpwfn->hdr.entry );
++            add_child_object( &lpwfs->hdr, &lpwfn->hdr );
+         }
+     }
+ 
+diff --git a/dlls/wininet/http.c b/dlls/wininet/http.c
+index 3cb6cd2..4ca218d 100644
+--- a/dlls/wininet/http.c
++++ b/dlls/wininet/http.c
+@@ -3487,7 +3487,7 @@ static DWORD HTTP_HttpOpenRequestW(http_session_t *session,
+ 
+     WININET_AddRef( &session->hdr );
+     request->session = session;
+-    list_add_head( &session->hdr.children, &request->hdr.entry );
++    add_child_object( &session->hdr, &request->hdr );
+ 
+     port = session->hostPort;
+     if (port == INTERNET_INVALID_PORT_NUMBER)
+@@ -5942,7 +5942,7 @@ DWORD HTTP_Connect(appinfo_t *hIC, LPCWSTR lpszServerName,
+ 
+     WININET_AddRef( &hIC->hdr );
+     session->appInfo = hIC;
+-    list_add_head( &hIC->hdr.children, &session->hdr.entry );
++    add_child_object( &hIC->hdr, &session->hdr );
+ 
+     session->hostName = wcsdup(lpszServerName);
+     if (lpszUserName && lpszUserName[0])
+diff --git a/dlls/wininet/internet.c b/dlls/wininet/internet.c
+index aee0b09..c47f6b1 100644
+--- a/dlls/wininet/internet.c
++++ b/dlls/wininet/internet.c
+@@ -75,6 +75,17 @@ static CRITICAL_SECTION_DEBUG WININET_cs_debug =
+ };
+ static CRITICAL_SECTION WININET_cs = { &WININET_cs_debug, -1, 0, 0, 0, 0 };
+ 
++/* Guards every handle's children list and valid_handle. Applications connect and
++ * close from several threads on one InternetOpen handle at once. */
++static CRITICAL_SECTION children_cs;
++static CRITICAL_SECTION_DEBUG children_cs_debug =
++{
++    0, 0, &children_cs,
++    { &children_cs_debug.ProcessLocksList, &children_cs_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": children_cs") }
++};
++static CRITICAL_SECTION children_cs = { &children_cs_debug, -1, 0, 0, 0, 0 };
++
+ static object_header_t **handle_table;
+ static UINT_PTR next_handle;
+ static UINT_PTR handle_table_size;
+@@ -219,12 +230,22 @@ object_header_t *get_handle_object( HINTERNET hinternet )
+     return info;
+ }
+ 
++void add_child_object(object_header_t *parent, object_header_t *child)
++{
++    EnterCriticalSection( &children_cs );
++    list_add_head( &parent->children, &child->entry );
++    LeaveCriticalSection( &children_cs );
++}
++
+ static void invalidate_handle(object_header_t *info)
+ {
+     object_header_t *child, *next;
+ 
+-    if(!info->valid_handle)
++    EnterCriticalSection( &children_cs );
++    if(!info->valid_handle) {
++        LeaveCriticalSection( &children_cs );
+         return;
++    }
+     info->valid_handle = FALSE;
+ 
+     /* Free all children as native does */
+@@ -233,6 +254,7 @@ static void invalidate_handle(object_header_t *info)
+         TRACE("invalidating child handle %p for parent %p\n", child->hInternet, info);
+         invalidate_handle( child );
+     }
++    LeaveCriticalSection( &children_cs );
+ 
+     WININET_Release(info);
+ }
+@@ -259,7 +281,11 @@ BOOL WININET_Release( object_header_t *info )
+         }
+         TRACE( "destroying object %p\n", info);
+         if ( info->htype != WH_HINIT )
++        {
++            EnterCriticalSection( &children_cs );
+             list_remove( &info->entry );
++            LeaveCriticalSection( &children_cs );
++        }
+         info->vtbl->Destroy( info );
+ 
+         if(info->hInternet) {
+diff --git a/dlls/wininet/internet.h b/dlls/wininet/internet.h
+index 0e86752..af8c367 100644
+--- a/dlls/wininet/internet.h
++++ b/dlls/wininet/internet.h
+@@ -361,6 +361,7 @@ struct task_header_t
+ void *alloc_async_task(object_header_t*,async_task_proc_t,size_t);
+ 
+ void *alloc_object(object_header_t*,const object_vtbl_t*,size_t);
++void add_child_object(object_header_t*,object_header_t*);
+ object_header_t *get_handle_object( HINTERNET hinternet );
+ object_header_t *WININET_AddRef( object_header_t *info );
+ BOOL WININET_Release( object_header_t *info );
+-- 
+2.54.0 (Apple Git-157)
+
