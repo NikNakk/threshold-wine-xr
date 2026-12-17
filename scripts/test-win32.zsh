@@ -5,7 +5,7 @@ if (( $# != 4 )); then
  print -u2 'Usage: test-win32.zsh CrossOver Threshold-composition monado-component openvr_api.dll'
  exit 2
 fi
-bundle=${0:A:h}
+bundle=${MWXR_TEST_BUNDLE:-${0:A:h}}
 runner=${1:A}
 R=${2:A}/
 monado=${3:A}
@@ -33,16 +33,35 @@ stage() {
   cp "$item" "$target/"
  done
 }
-stage "$CX_ROOT/lib/wine/i386-windows" "$bundle"/i386-windows/*.dll
-stage "$U" "$bundle/aarch64-unix/wineopenxr.so" "$CX_ROOT"/lib/dxmt/aarch64-unix/{winemetal.so,libthreshold_foveation.1.dylib}
-cp "$bundle/xrizer/bin/vrclient.dll" "$work/bin/"
-cp "$bundle/xrizer/loader/openxr_loader.dll" "$bundle"/verification/*.exe "$work/"
+hook="$R/notproton/win32/register.sh"
+if [[ -x "$hook" ]]; then
+ stage "$CX_ROOT/lib/wine/i386-windows" "$R"/variants/{bridge,dxmt}/i386-windows/*.dll
+ stage "$U" "$R"/variants/{bridge,dxmt,vulkan-layer}/aarch64-unix/*
+ cp "$R/openvr/bin/vrclient.dll" "$work/bin/"
+else
+ stage "$CX_ROOT/lib/wine/i386-windows" "$bundle"/i386-windows/*.dll
+ stage "$U" "$bundle/aarch64-unix/wineopenxr.so" "$CX_ROOT"/lib/dxmt/aarch64-unix/{winemetal.so,libthreshold_foveation.1.dylib}
+ cp "$bundle/xrizer/bin/vrclient.dll" "$work/bin/"
+ cp "$bundle/xrizer/loader/openxr_loader.dll" "$work/"
+fi
+cp "$bundle"/verification/*.exe "$work/"
 cp "$api" "$work/openvr_api.dll"
 cd "$work"
 "$WINELOADER" wineboot -u >boot.log 2>&1
-stage "$WINEPREFIX/drive_c/windows/syswow64" "$bundle"/i386-windows/*.dll
-cp "$bundle/wineopenxr32.json" "$WINEPREFIX/drive_c/"
-"$WINELOADER" reg add 'HKLM\Software\Khronos\OpenXR\1' /v ActiveRuntime /t REG_SZ /d 'C:\wineopenxr32.json' /reg:32 /f >registry.log 2>&1
+if [[ -x "$hook" ]]; then
+ stage "$WINEPREFIX/drive_c/windows/syswow64" "$R"/variants/{bridge,dxmt}/i386-windows/*.dll
+ stage "$WINEPREFIX/drive_c/windows/system32" "$R"/stage/* "$R/variants/bridge/aarch64-windows/wineopenxr.dll"
+ export XR_RUNTIME_JSON='C:\windows\system32\wineopenxr64.json'
+ "$hook" prelaunch frames.exe >registry.log 2>&1
+ "$hook" prelaunch frames.exe >repeat.log 2>&1
+ for bits in 32 64; do
+  "$WINELOADER" reg query 'HKLM\Software\Khronos\OpenXR\1' /v ActiveRuntime "/reg:$bits" | grep -i "wineopenxr$bits.json"
+ done
+else
+ stage "$WINEPREFIX/drive_c/windows/syswow64" "$bundle"/i386-windows/*.dll
+ cp "$bundle/wineopenxr32.json" "$WINEPREFIX/drive_c/"
+ "$WINELOADER" reg add 'HKLM\Software\Khronos\OpenXR\1' /v ActiveRuntime /t REG_SZ /d 'C:\wineopenxr32.json' /reg:32 /f >registry.log 2>&1
+fi
 export XDG_RUNTIME_DIR="$work" XRT_MACOS_METAL_IPC_SERVICE_NAME=org.threshold.test.win32.$$
 export XRT_MACOS_CLIENT_COMPOSITOR=0
 python3 - "$monado/macos-arm64/bin/monado-service" <<'PY'
@@ -70,4 +89,3 @@ for probe in frames vkframes; do
  fi
 done
 grep -q 'imported MTLTexture (r=0)' vkframes.log
-

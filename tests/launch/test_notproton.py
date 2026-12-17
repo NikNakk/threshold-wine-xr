@@ -82,6 +82,54 @@ class NotProton(unittest.TestCase):
         self.assertEqual(values(record,'remove'),[])
         for name in notproton.DXMT_DLLS:self.assertTrue((out/'variants/dxmt/i386-windows'/name).is_file())
 
+    def add_win32(self):
+        for name in notproton.DXMT_DLLS:
+            self.write(Path(self.artifacts['dxmt/windows-x86_64']),'i386-windows/'+name,self.builtin)
+        self.write(self.bridge,'i386-windows/wineopenxr.dll',self.builtin)
+        self.write(self.bridge,'i386-windows/openxr_loader.dll',b'loader32')
+        self.write(Path(self.artifacts['xrizer/windows-x86_64']),'bin/vrclient.dll')
+
+    def test_win32_prelaunch_registers_both_views_once_in_a_fresh_prefix(self):
+        self.add_win32()
+        out=self.prepare()
+        info=json.loads((out/'threshold-notproton.json').read_text())
+        self.assertTrue(info['xrizer_win32'])
+        row=records((out/'notproton/plugins'/notproton.CONF_NAME).read_text())[notproton.PLUGIN]
+        hook,=values(row,'prelaunch')
+        self.assertIn(str(Path(hook).relative_to(out)),info['file_hashes'])
+        loader=self.write(self.root,'test wine',br"""#!/bin/sh
+set -eu
+cd "$WINEPREFIX"
+case "$2" in
+    query) printf '    ActiveRuntime    REG_SZ    %s\r\n' "$(cat "view${6##*:}")" ;;
+    add) printf '%s' "$9" >"view${10##*:}"; echo "$9" >>writes ;;
+    *) exit 1 ;;
+esac
+""")
+        loader.chmod(0o755)
+        prefix=self.root/'game prefix'
+        wow=prefix/'drive_c/windows/syswow64'
+        self.write(wow,'wineopenxr.dll',self.builtin)
+        self.write(prefix,'drive_c/windows/system32/wineopenxr64.json')
+        env=dict(os.environ,WINELOADER=str(loader),WINEPREFIX=str(prefix))
+        for _ in range(2):
+            subprocess.run([hook,'prelaunch'],env=env,check=True)
+        self.assertEqual((prefix/'view64').read_text(),r'C:\windows\system32\wineopenxr64.json')
+        self.assertEqual((prefix/'view32').read_text(),r'C:\wineopenxr32.json')
+        self.assertEqual(len((prefix/'writes').read_text().splitlines()),2)
+        self.assertEqual((wow/'openxr_loader.dll').read_bytes(),b'loader32')
+        self.assertEqual(json.loads((prefix/'drive_c/wineopenxr32.json').read_text())['runtime']['library_path'],'wineopenxr.dll')
+        self.write(wow,'openxr_loader.dll',b'foreign')
+        result=subprocess.run([hook,'prelaunch'],env=env,capture_output=True)
+        self.assertNotEqual(result.returncode,0)
+        self.assertEqual((wow/'openxr_loader.dll').read_bytes(),b'foreign')
+
+    def test_legacy_stack_has_no_registration_hook(self):
+        out=self.prepare()
+        row=records((out/'notproton/plugins'/notproton.CONF_NAME).read_text())[notproton.PLUGIN]
+        self.assertFalse(values(row,'prelaunch'))
+        self.assertFalse((out/'notproton/win32').exists())
+
     def test_plugin_points_both_loaders_at_the_right_runtime(self):
         out=self.prepare(tools=['notproton-26.3','notproton-fex-rosetta*'])
         found=records((out/'notproton/plugins'/notproton.CONF_NAME).read_text())
@@ -480,6 +528,7 @@ class NotProton(unittest.TestCase):
     def test_notproton_reads_every_record_without_refusal(self):
         script=Path(os.environ['NOTPROTON_SOURCE'])/'dylib/feats/compat_run.sh'
         # A NotProton with plugin variants reads the field; set NOTPROTON_VARIANTS_FIELD=1 for one.
+        self.add_win32()
         out=self.prepare(variants_field=os.environ.get('NOTPROTON_VARIANTS_FIELD')=='1')
         # NotProton's launch-side reader, taken from its script as its own confcheck does.
         shell=('fn=$(sed -n "/^np_conf_normalise() (/,/^)$/p" "$1"); eval "$fn"; '
@@ -487,6 +536,7 @@ class NotProton(unittest.TestCase):
         result=subprocess.run(['sh','-c',shell,'sh',str(script),str(out/'notproton')],capture_output=True,text=True,check=True)
         lines=(result.stdout+result.stderr).splitlines()
         self.assertEqual([l for l in lines if l.startswith('!')],[])
+        self.assertIn(notproton.PLUGIN+'\tprelaunch\t'+str(out/'notproton/win32/register.sh'),lines)
         ids={l.split('\t')[0] for l in lines}
         self.assertTrue({notproton.PLUGIN,notproton.PLUGIN+'_OPENVR',notproton.BRIDGE_VARIANT,notproton.DXMT_VARIANT}<=ids)
 

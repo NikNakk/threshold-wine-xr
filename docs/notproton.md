@@ -57,6 +57,30 @@ NotProton puts only a variant's `aarch64-windows` DLLs into a FEX prefix's `syst
 
 The bridge and DXMT variants list both builds. The Vulkan variant stays pinned to 26.3, because it replaces Wine's own modules built from that source. The Vulkan and OpenGL rows are offered only for the base tools. The foveation rows reach the FEX tools only when the arm64 `winemetal.so` is a foveation build. Use `--fex-build` and `--fex-tool` (repeatable) for another Preview build.
 
+## Win32 OpenXR
+
+Reapply the Win32 stack in the updated Threshold XR app to regenerate the plugin.
+The importer reads the bridge and DXMT from `windows-x86_64/i386-windows`
+and accepts a separate legacy `dxmt/windows-i386` package. For OpenVR games,
+xrizer also needs `bin/vrclient.dll` next to `bin/vrclient_x64.dll`.
+
+With **OpenXR (Threshold XR)** enabled, NotProton's variants supply the
+builtin DLLs. Its synchronous `prelaunch` hook checks the staged Win32
+bridge and installs the Khronos loader in the game's `SysWOW64` directory.
+The hook sets `ActiveRuntime` under `HKLM\Software\Khronos\OpenXR\1` only
+when the selected view differs.
+
+| Registry view | Manifest |
+| --- | --- |
+| 32-bit | `C:\wineopenxr32.json` |
+| 64-bit | `C:\windows\system32\wineopenxr64.json` |
+
+The Win32 files and registration persist in the prefix. Disabling the plugin
+stops the hook from running. The hook refuses to replace unrelated or modified
+Win32 files and writes diagnostics to the NotProton launch log. A failed
+hook does not stop NotProton from launching the game. If the log reports a
+stale bridge, check the active runner variants and regenerate the composition.
+
 ## Per game
 
 In Steam, open the game's **Properties → Compatibility**, choose the NotProton tool, then scroll to the **Developer** section at the bottom of that page. It appears only while a NotProton tool is selected.
@@ -110,7 +134,7 @@ For a Vulkan game the same row works differently. The bridge applies the angular
 
 ## Limitations
 
-- **32-bit games.** `winemetal.so` serves both architectures' `winemetal.dll`, so the DXMT variant never leaves CrossOver's 32-bit DXMT beside it. With a `dxmt/windows-i386` artifact in the stack, its DLLs replace CrossOver's. Without one, the variant removes CrossOver's 32-bit DXMT DLLs, and 32-bit programs, such as launchers, use Wine's own D3D11. The bridge itself is 64-bit only: a 32-bit VR game has no OpenXR runtime.
+- **Older stacks.** Without matching i386 DXMT DLLs the variant removes CrossOver's 32-bit DXMT DLLs, so 32-bit launchers use Wine's D3D11. The Win32 prelaunch hook is omitted when either the i386 bridge or DXMT is absent.
 - **UEVR.** Use the Steam launch-option wrapper or run the injector by hand. Builds with companion support can start the injector from the plugin row. See [UEVR setup](uevr.md#with-notproton).
 - **OpenVR through xrizer.** The OpenVR loader needs a runtime path file inside the prefix. The [Windows `VR_OVERRIDE` fix](https://github.com/NotProtonNot/NotProton/pull/333) makes the Steam helper write that file for the plugin's runtime and preserve the environment variable for the game.
 - **Missing variant dropdowns.** Set `NOTPROTON_RUNNER_VARIANT=threshold-xr-bridge+threshold-xr-dxmt` before `%command%` in the game's Steam launch options. Append `+threshold-xr-vulkan` for the Vulkan variant.

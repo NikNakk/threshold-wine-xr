@@ -24,10 +24,15 @@ zsh test-win32.zsh "$FEX_CROSSOVER" "$THRESHOLD_COMPOSITION" \
 
 Run as the logged-in macOS user on an APFS volume. The test copies the runner
 and loader to a new temporary directory, creates a fresh prefix, registers
-only the 32-bit runtime there and runs two probes with a simulated headset.
+the 32-bit runtime there and runs two probes with a simulated headset.
 A private launchd service runs for the probes and is unloaded on exit.
 The printed temporary directory retains the runner, prefix and logs for
 inspection. It can be removed after the processes exit.
+
+With a Win32-enabled NotProton composition, the test uses the composition's
+DLLs, stages its System32 files, runs the registration hook twice and checks
+both registry views. The legacy kit fallback registers only the 32-bit view.
+See [NotProton setup](notproton.md#win32-openxr) for normal game launches.
 
 Expect two PASS lines. frames.exe submits eight stereo D3D11 frames.
 vkframes.exe switches from D3D11 to Vulkan, queries the GPU and submits
