@@ -5,6 +5,7 @@
 #include "bridge_log.h"
 #include <stdarg.h>
 #include <stdio.h>
+#ifdef _WIN64
 extern XrResult WINAPI xrApplyFoveationD3D11MWXR(XrSwapchain, uint32_t, XrFoveationD3D11StateMWXR *);
 
 void mw_log(const char *format, ...)
@@ -18,6 +19,8 @@ void mw_log(const char *format, ...)
     UNIX_CALL(mw_log, &params);
 }
 
+#endif
+
 BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, void *reserved)
 {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
@@ -25,6 +28,7 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, void *reserved)
     return !__wine_init_unix_call() && !UNIX_CALL(init, NULL);
 }
 
+#ifdef _WIN64
 XrResult WINAPI xrCreateInstance(const XrInstanceCreateInfo *info, XrInstance *instance)
 {
     if (!info || !instance) return XR_ERROR_VALIDATION_FAILURE;
@@ -81,10 +85,13 @@ static XrResult WINAPI xrComputeDisplayDistortionMNDX(XrInstance instance, XrSys
     return display_distortion_call(&params);
 }
 
+#endif
+
 XrResult WINAPI xrGetInstanceProcAddr(XrInstance instance, const char *name, PFN_xrVoidFunction *fn)
 {
     if (!name || !fn) return XR_ERROR_VALIDATION_FAILURE;
     *fn = NULL;
+#ifdef _WIN64
     if (!strcmp(name, "xrApplyFoveationD3D11MWXR")) {
         if (!instance || !wine_instance_from_handle(instance)->foveation_d3d11_enabled)
             return XR_ERROR_FUNCTION_UNSUPPORTED;
@@ -122,6 +129,7 @@ XrResult WINAPI xrGetInstanceProcAddr(XrInstance instance, const char *name, PFN
         *fn = wine_xr_get_instance_proc_addr(name);
         return *fn ? XR_SUCCESS : XR_ERROR_FUNCTION_UNSUPPORTED;
     }
+#endif
     struct is_available_instance_function_openxr_params params = {.instance = instance, .name = name};
     if (UNIX_CALL(is_available_instance_function, &params)) return XR_ERROR_RUNTIME_FAILURE;
     if (XR_FAILED(params.ret)) return params.ret;

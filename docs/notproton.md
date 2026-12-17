@@ -13,7 +13,7 @@
 | xrizer | plugin `NOTPROTON_THRESHOLD_XR_OPENVR` | `VR_OVERRIDE` |
 | Client compositor, eye resolution | `NOTPROTON_ENV_` rows | `XRT_MACOS_CLIENT_COMPOSITOR`, `OXR_VIEWPORT_SCALE_PERCENTAGE` |
 
-No registry key is written: the Khronos Windows loader reads `XR_RUNTIME_JSON` before the registry, and `wineopenxr.so` replaces it for the native loader with `MWXR_NATIVE_RUNTIME_JSON`. Nothing replaces `ntdll` or `lsteamclient`, which NotProton refuses anyway.
+For game launches, NotProton writes the enabled OpenXR plugin's `XR_RUNTIME_JSON` to `HKLM\Software\Khronos\OpenXR\1\ActiveRuntime` in that game's Wine prefix. The Khronos Windows loader ignores `XR_RUNTIME_JSON` in Wine's elevated processes; `wineopenxr.so` then uses `MWXR_NATIVE_RUNTIME_JSON` for the native loader. NotProton leaves `ntdll` and `lsteamclient` alone, which it refuses to replace anyway.
 
 ## Requirements
 

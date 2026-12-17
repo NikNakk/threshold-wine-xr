@@ -13,10 +13,15 @@ mkdir -p "${root}/support/wine" "${root}/x86_64-windows" "${root}/x86_64-unix" "
 for header in debug.h list.h unixlib.h; do
  ln -sf "${MWXR_WINE_SOURCE}/include/wine/${header}" "${root}/support/wine/${header}"
 done
+# Exercise the same DXMT context interfaces as build-in-process-gate.zsh.
+foveation_flags=()
+if rg -q 'struct IDXMTNativeContext2 ' "${DXMT_SOURCE_DIR}/include/dxmt_native_interop.h"; then
+ foveation_flags=(-DMWXR_DXMT_TARGET_FOVEATION=1)
+fi
 objects=()
 for source in src/in_process/graphics_interop src/in_process/graphics_interop_dxmt \
  tests/in_process/graphics_interop_probe_pe; do
- x86_64-w64-mingw32-g++ -c -fno-exceptions -fno-rtti -fcheck-new -D__WINESRC__ -D_WIN64 -DWINE_NO_LONG_TYPES \
+ x86_64-w64-mingw32-g++ -c -fno-exceptions -fno-rtti -fcheck-new -D__WINESRC__ -D_WIN64 -DWINE_NO_LONG_TYPES "${foveation_flags[@]}" \
   -I"${repo}/src/in_process" -I"${repo}/tests/in_process" -I"${root}/support" \
   -I"${DXMT_SOURCE_DIR}/include" \
   -I"${DXMT_SOURCE_DIR}/include/native/directx" "${repo}/${source}.cpp" -o "${root}/probe/${source:t}.o"

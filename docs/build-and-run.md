@@ -87,4 +87,8 @@ Foveation is off unless requested. `MWXR_FOVEATION=fixed|gaze` (optionally `:OUT
 
 ## Probe builds
 
-`./scripts/build-graphics-interop-probe.zsh` uses `DXMT_SOURCE_DIR`, `MWXR_WINE_SDK` and `MWXR_WINE_SOURCE` to build the OpenXR-independent texture/fence probe. Run it only in an isolated test prefix with the matching Wine/DXMT runtime. `in_process_swapchain.exe` verifies runtime-owned image readback and needs the built `wine_metal_probe` helper and a working native runtime. The native runtime may activate a headset when a probe connects; the source-only CMake checks do not connect to OpenXR.
+`./scripts/build-graphics-interop-probe.zsh` uses `DXMT_SOURCE_DIR`, `MWXR_WINE_SDK` and `MWXR_WINE_SOURCE` to build the OpenXR-independent texture/fence probe. Run it only in an isolated test prefix with the matching Wine/DXMT runtime.
+When the selected header declares `IDXMTNativeContext2`, the probe enables the same
+DXMT interfaces as the bridge. With DXMT, look for both rate-map clear checks on
+the private 2D texture. They exercise the frame and render-target interfaces with
+null maps. Verify active map rendering and gaze accuracy separately. `in_process_swapchain.exe` verifies runtime-owned image readback and needs the built `wine_metal_probe` helper and a working native runtime. The native runtime may activate a headset when a probe connects; the source-only CMake checks do not connect to OpenXR.

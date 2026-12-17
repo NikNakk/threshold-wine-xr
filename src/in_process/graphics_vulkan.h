@@ -12,7 +12,11 @@ enum mw_vulkan_op { MW_VK_REQUIREMENTS, MW_VK_MATCH_DEVICE, MW_VK_TEXTURE_TYPE,
                     MW_VK_REGISTER_EVENT,   // object: MTLSharedEvent; out: token
                     MW_VK_UNREGISTER };     // object: an unused token
 struct mw_vulkan_native_params {
+#ifdef _WIN64
     wine_XrInstance *instance;
+#else
+    uint64_t instance; // Native wrapper, opaque in the guest.
+#endif
     XrSystemId system;
     uint64_t object, out;
     uint32_t op, array_texture;
