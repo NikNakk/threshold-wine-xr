@@ -24,9 +24,18 @@ inc=(-ffile-prefix-map="${repo}=." -I"${vulkan_headers}" -I"${repo}/src/in_proce
 pe_lib=${MWXR_WINE_SDK}/lib/wine/x86_64-windows
 # PE graphics: OpenXR adaptation plus the renderer-neutral interop backends.
 graphics_objects=()
+# grep exits 1 when the header lacks the interface and 2 when it cannot be
+# read; only the first may build without foveation, and a release never may.
 foveation_flags=()
-if rg -q 'struct IDXMTNativeContext2 ' "${DXMT_SOURCE_DIR}/include/dxmt_native_interop.h"; then
+dxmt_header=${DXMT_SOURCE_DIR}/include/dxmt_native_interop.h
+if grep -q 'struct IDXMTNativeContext2 ' "${dxmt_header}"; then
  foveation_flags=(-DMWXR_DXMT_TARGET_FOVEATION=1)
+elif (( $? != 1 )); then
+ print -u2 "error: cannot read ${dxmt_header}"; exit 1
+elif [[ ${MWXR_REQUIRE_DXMT_FOVEATION:-0} == 1 ]]; then
+ print -u2 "error: ${dxmt_header} has no IDXMTNativeContext2; DXMT foveation is required"; exit 1
+else
+ print -u2 "warning: ${dxmt_header} has no IDXMTNativeContext2; building without DXMT foveation"
 fi
 for source in graphics graphics_vulkan graphics_interop graphics_interop_dxmt; do
  x86_64-w64-mingw32-g++ -c -ffile-prefix-map="${repo}=." -fno-exceptions -fno-rtti -fcheck-new -D__WINESRC__ -D_WIN64 -DWINE_NO_LONG_TYPES "${foveation_flags[@]}" \

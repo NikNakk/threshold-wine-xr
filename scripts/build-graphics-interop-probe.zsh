@@ -14,9 +14,18 @@ for header in debug.h list.h unixlib.h; do
  ln -sf "${MWXR_WINE_SOURCE}/include/wine/${header}" "${root}/support/wine/${header}"
 done
 # Exercise the same DXMT context interfaces as build-in-process-gate.zsh.
+# grep exits 1 when the header lacks the interface and 2 when it cannot be
+# read; only the first may build without foveation, and a release never may.
 foveation_flags=()
-if rg -q 'struct IDXMTNativeContext2 ' "${DXMT_SOURCE_DIR}/include/dxmt_native_interop.h"; then
+dxmt_header=${DXMT_SOURCE_DIR}/include/dxmt_native_interop.h
+if grep -q 'struct IDXMTNativeContext2 ' "${dxmt_header}"; then
  foveation_flags=(-DMWXR_DXMT_TARGET_FOVEATION=1)
+elif (( $? != 1 )); then
+ print -u2 "error: cannot read ${dxmt_header}"; exit 1
+elif [[ ${MWXR_REQUIRE_DXMT_FOVEATION:-0} == 1 ]]; then
+ print -u2 "error: ${dxmt_header} has no IDXMTNativeContext2; DXMT foveation is required"; exit 1
+else
+ print -u2 "warning: ${dxmt_header} has no IDXMTNativeContext2; building without DXMT foveation"
 fi
 objects=()
 for source in src/in_process/graphics_interop src/in_process/graphics_interop_dxmt \

@@ -61,7 +61,7 @@ cmake -S "$openxr" -B "$RELEASE_WORK/loader-windows32" -G Ninja \
  -DBUILD_WITH_SYSTEM_JSONCPP=OFF -DCMAKE_SHARED_LINKER_FLAGS="-static -static-libgcc -static-libstdc++ -Wl,--kill-at,--enable-stdcall-fixup $RELEASE_WORK/openxr32.def" \
  -DCMAKE_CXX_FLAGS='-DWINAPI_PARTITION_SYSTEM=0' -DCMAKE_C_FLAGS='-DWINAPI_PARTITION_SYSTEM=0'
 cmake --build "$RELEASE_WORK/loader-windows32" --target openxr_loader --parallel 3
-export DXMT_SOURCE_DIR="$RELEASE_WORK/inputs/dxmt" MWXR_WINE_SDK="$sdk" MWXR_WINE_RUNTIME="$sdk"
+export MWXR_REQUIRE_DXMT_FOVEATION=1 DXMT_SOURCE_DIR="$RELEASE_WORK/inputs/dxmt" MWXR_WINE_SDK="$sdk" MWXR_WINE_RUNTIME="$sdk"
 export MWXR_WINE_SOURCE="$wine" OPENXR_SOURCE_DIR="$openxr"
 export VULKAN_HEADERS_DIR="$RELEASE_WORK/inputs/vulkan_headers/include"
 export MWXR_NATIVE_LOADER="$RELEASE_WORK/loader-native/src/loader/libopenxr_loader.dylib"
