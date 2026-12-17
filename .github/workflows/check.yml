@@ -6,7 +6,7 @@ jobs:
   checks:
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-26]
+        os: [ubuntu-latest, xcode-27]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
