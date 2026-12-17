@@ -97,7 +97,10 @@ class NotProton(unittest.TestCase):
         row=records((out/'notproton/plugins'/notproton.CONF_NAME).read_text())[notproton.PLUGIN]
         hook,=values(row,'prelaunch')
         self.assertIn(str(Path(hook).relative_to(out)),info['file_hashes'])
-        loader=self.write(self.root,'test wine',br"""#!/bin/sh
+        # The loader sits in a runner tree, as CrossOver's does, beside its builtin DLLs.
+        wine=self.root/'runner/lib/wine'
+        self.write(wine,'i386-windows/wineopenxr.dll',self.builtin)
+        loader=self.write(wine,'aarch64-unix/test wine',br"""#!/bin/sh
 set -eu
 cd "$WINEPREFIX"
 case "$2" in
@@ -109,7 +112,8 @@ esac
         loader.chmod(0o755)
         prefix=self.root/'game prefix'
         wow=prefix/'drive_c/windows/syswow64'
-        self.write(wow,'wineopenxr.dll',self.builtin)
+        # A prefix not yet updated keeps an older copy; the runner's is what Wine loads.
+        self.write(wow,'wineopenxr.dll',b'older bridge')
         self.write(prefix,'drive_c/windows/system32/wineopenxr64.json')
         env=dict(os.environ,WINELOADER=str(loader),WINEPREFIX=str(prefix))
         for _ in range(2):
@@ -119,6 +123,11 @@ esac
         self.assertEqual(len((prefix/'writes').read_text().splitlines()),2)
         self.assertEqual((wow/'openxr_loader.dll').read_bytes(),b'loader32')
         self.assertEqual(json.loads((prefix/'drive_c/wineopenxr32.json').read_text())['runtime']['library_path'],'wineopenxr.dll')
+        self.write(wine,'i386-windows/wineopenxr.dll',b'other bridge')
+        stale=subprocess.run([hook,'prelaunch'],env=env,capture_output=True)
+        self.assertNotEqual(stale.returncode,0)
+        self.assertIn(b'stale',stale.stderr)
+        self.write(wine,'i386-windows/wineopenxr.dll',self.builtin)
         self.write(wow,'openxr_loader.dll',b'foreign')
         result=subprocess.run([hook,'prelaunch'],env=env,capture_output=True)
         self.assertNotEqual(result.returncode,0)
