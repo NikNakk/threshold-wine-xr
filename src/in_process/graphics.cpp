@@ -409,6 +409,14 @@ static XrResult prepare_gaze_frame_map(XrSwapchain swapchain)
         }
         if (!status && gaze.map != session->gaze_map) {
             HRESULT hr = session->interop->set_frame_rate_map((void *)gaze.map);
+            if (FAILED(hr)) {
+                static LONG logged;
+                if (InterlockedIncrement(&logged) <= 8)
+                    mw_log("wineopenxr: ERROR %s set_frame_rate_map(map=%#llx) failed hr=%#lx%s\n",
+                           session->interop->name(), (unsigned long long)gaze.map, hr,
+                           wrapper->session->instance->monado_foveation_provider
+                               ? "; acquire returns XR_ERROR_RUNTIME_FAILURE" : "; frame map left unchanged");
+            }
             if (FAILED(hr) && wrapper->session->instance->monado_foveation_provider) return XR_ERROR_RUNTIME_FAILURE;
             if (SUCCEEDED(hr)) session->gaze_map = gaze.map;
         }
@@ -426,17 +434,35 @@ extern "C" XrResult WINAPI xrAcquireSwapchainImage(XrSwapchain swapchain, const 
     const bool monado = wrapper->session->instance->monado_foveation_provider;
     if (monado) {
         XrResult prepared = prepare_gaze_frame_map(swapchain);
-        if (XR_FAILED(prepared)) return prepared;
+        if (XR_FAILED(prepared)) {
+            static LONG logged;
+            if (InterlockedIncrement(&logged) <= 8)
+                mw_log("wineopenxr: ERROR acquire refused before the runtime call: gaze map preparation result=%d\n",
+                       prepared);
+            return prepared;
+        }
     }
     struct xrAcquireSwapchainImage_params params = {swapchain, info, index};
     NTSTATUS status = UNIX_CALL(xrAcquireSwapchainImage, &params);
     XrResult result = call_result(status, params.result);
+    if (XR_FAILED(result)) {
+        static LONG logged;
+        if (InterlockedIncrement(&logged) <= 8)
+            mw_log("wineopenxr: ERROR runtime xrAcquireSwapchainImage failed status=%#lx result=%d\n", (long)status,
+                   result);
+    }
     if (XR_SUCCEEDED(result) && state->acquired && state->acquired_count < state->count)
         state->acquired[(state->acquired_head + state->acquired_count++) % state->count] = *index;
     // Retain the legacy provider's ordering. Monado selection was prepared above.
     if (XR_SUCCEEDED(result) && !monado) {
         XrResult prepared = prepare_gaze_frame_map(swapchain);
-        if (XR_FAILED(prepared)) return prepared;
+        if (XR_FAILED(prepared)) {
+            static LONG logged;
+            if (InterlockedIncrement(&logged) <= 8)
+                mw_log("wineopenxr: ERROR acquire failed after the runtime call: gaze map preparation result=%d\n",
+                       prepared);
+            return prepared;
+        }
     }
     return result;
 }
@@ -449,6 +475,10 @@ extern "C" XrResult WINAPI xrReleaseSwapchainImage(XrSwapchain swapchain, const 
     auto *swap = (SwapState *)wrapper->graphics;
     if (swap->foveation_failed || (swap->requires_foveation_apply && !swap->foveation_applied)) {
         LeaveCriticalSection(&state->release_lock);
+        static LONG logged;
+        if (InterlockedIncrement(&logged) <= 8)
+            mw_log("wineopenxr: ERROR release refused: foveation_failed=%d requires_apply=%d applied=%d\n",
+                   (int)swap->foveation_failed, (int)swap->requires_foveation_apply, (int)swap->foveation_applied);
         return XR_ERROR_CALL_ORDER_INVALID;
     }
     HRESULT hr = state->interop->signal_completion(++session->fence_value);
@@ -460,7 +490,12 @@ extern "C" XrResult WINAPI xrReleaseSwapchainImage(XrSwapchain swapchain, const 
     if (swap->foveation_applied) {
         uint32_t index = swap->acquired[swap->acquired_head];
         hr = state->interop->set_target_foveation(swap->images[index].texture, nullptr);
-        if (FAILED(hr)) { LeaveCriticalSection(&state->release_lock); return XR_ERROR_RUNTIME_FAILURE; }
+        if (FAILED(hr)) {
+            LeaveCriticalSection(&state->release_lock);
+            mw_log("wineopenxr: ERROR %s clearing target foveation at release failed hr=%#lx\n",
+                   state->interop->name(), hr);
+            return XR_ERROR_RUNTIME_FAILURE;
+        }
         swap->foveation_applied = false;
         swap->foveation_map = 0;
     }
