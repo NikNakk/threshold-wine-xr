@@ -44,6 +44,11 @@ typedef struct {
     PFN_vkCmdEndRendering cmd_end_rendering; PFN_vkCmdEndRendering cmd_end_rendering_khr;
     PFN_vkCmdDraw cmd_draw; PFN_vkCmdDrawIndexed cmd_draw_indexed;
     PFN_vkCmdDrawIndirect cmd_draw_indirect; PFN_vkCmdDrawIndexedIndirect cmd_draw_indexed_indirect;
+    PFN_vkCmdDrawIndirectCount cmd_draw_indirect_count; PFN_vkCmdDrawIndirectCount cmd_draw_indirect_count_khr;
+    PFN_vkCmdDrawIndexedIndirectCount cmd_draw_indexed_indirect_count; PFN_vkCmdDrawIndexedIndirectCount cmd_draw_indexed_indirect_count_khr;
+    PFN_vkCmdDrawMultiEXT cmd_draw_multi_ext; PFN_vkCmdDrawMultiIndexedEXT cmd_draw_multi_indexed_ext;
+    PFN_vkCmdExecuteCommands cmd_execute_commands;
+    PFN_vkCmdClearAttachments cmd_clear_attachments;
     PFN_vkQueueSubmit queue_submit; PFN_vkQueueSubmit2 queue_submit2; PFN_vkQueueSubmit2 queue_submit2_khr;
     VkDevice device;
     PFN_vkExportMetalObjectsEXT export_metal;
@@ -244,6 +249,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice pd, const Vk
         (PFN_vkCmdEndRendering)gdpa(*out, "vkCmdEndRendering"), (PFN_vkCmdEndRendering)gdpa(*out, "vkCmdEndRenderingKHR"),
         (PFN_vkCmdDraw)gdpa(*out, "vkCmdDraw"), (PFN_vkCmdDrawIndexed)gdpa(*out, "vkCmdDrawIndexed"),
         (PFN_vkCmdDrawIndirect)gdpa(*out, "vkCmdDrawIndirect"), (PFN_vkCmdDrawIndexedIndirect)gdpa(*out, "vkCmdDrawIndexedIndirect"),
+        (PFN_vkCmdDrawIndirectCount)gdpa(*out, "vkCmdDrawIndirectCount"), (PFN_vkCmdDrawIndirectCount)gdpa(*out, "vkCmdDrawIndirectCountKHR"),
+        (PFN_vkCmdDrawIndexedIndirectCount)gdpa(*out, "vkCmdDrawIndexedIndirectCount"), (PFN_vkCmdDrawIndexedIndirectCount)gdpa(*out, "vkCmdDrawIndexedIndirectCountKHR"),
+        (PFN_vkCmdDrawMultiEXT)gdpa(*out, "vkCmdDrawMultiEXT"), (PFN_vkCmdDrawMultiIndexedEXT)gdpa(*out, "vkCmdDrawMultiIndexedEXT"),
+        (PFN_vkCmdExecuteCommands)gdpa(*out, "vkCmdExecuteCommands"),
+        (PFN_vkCmdClearAttachments)gdpa(*out, "vkCmdClearAttachments"),
         (PFN_vkQueueSubmit)gdpa(*out, "vkQueueSubmit"), (PFN_vkQueueSubmit2)gdpa(*out, "vkQueueSubmit2"),
         (PFN_vkQueueSubmit2)gdpa(*out, "vkQueueSubmit2KHR"), *out,
         has ? (PFN_vkExportMetalObjectsEXT)gdpa(*out, "vkExportMetalObjectsEXT") : NULL,
@@ -303,7 +313,7 @@ static int is_depth_vk_format(VkFormat f)
 // --- opt-in Vulkan auto-depth capture (TXR_VK_AUTO_DEPTH=1) -----------------------------
 enum {
     MAX_AD_IMAGES = 128, MAX_AD_VIEWS = 256, MAX_AD_RPS = 256, MAX_AD_FBS = 256,
-    MAX_AD_CMDS = 256, MAX_AD_PASSES_PER_CMD = 16, AD_MIN_DRAWS = 16
+    MAX_AD_CMDS = 256, MAX_AD_PASSES_PER_CMD = 64, AD_MIN_DRAWS = 16
 };
 typedef struct {
     VkDevice device; VkImage image; VkFormat format;
@@ -313,15 +323,16 @@ typedef struct {
 typedef struct { VkDevice device; VkImageView view; VkImage image; uint32_t base_layer; } AdView;
 typedef struct { VkDevice device; VkRenderPass rp; int depth_att, clear_att; uint32_t views; } AdRp;
 typedef struct { VkDevice device; VkFramebuffer fb; VkImage depth_image; uint32_t array_slice; int depth_att; } AdFb;
-typedef struct { VkImage image; uint32_t slice; float clear_depth; uint32_t draws, views; int invalidate; } AdPass;
+typedef struct { VkImage image; uint32_t slice; float clear_depth; uint32_t draws, views; int cleared, discard_store, read_only; } AdPass;
 typedef struct {
     VkCommandBuffer cmd;
     AdPass active;
     AdPass done[MAX_AD_PASSES_PER_CMD];
     uint32_t done_count;
+    uint32_t sec_draws;
 } AdCmd;
 // Bounded per-frame history. Never silently truncate a stereo pair.
-enum { MAX_AD_FRAME = 64 };
+enum { MAX_AD_FRAME = 128 };
 typedef struct { VkDevice device; AdPass pass; } AdCandidate;
 static AdCandidate ad_frame[MAX_AD_FRAME];
 static unsigned ad_count;
@@ -404,45 +415,113 @@ EXPORT uint32_t txr_interop_v1_take_depth_pair(uint32_t w, uint32_t h, TxrAutoDe
     if (!auto_depth) return 0;
     pthread_mutex_lock(&ad_lock);
     uint32_t ok = 0, n = 0;
-    AdImage *images[2] = {0};
-    AdPass passes[2] = {0};
-    if (!out || !w || !h || ad_overflow) goto done;
+    AdImage *images[4] = {0};
+    AdPass passes[4] = {0};
+    unsigned raw_n = 0;
+    const char *reason = NULL;
+    uint32_t reason_bit = 0;
+    unsigned matching_passes = 0, match_disc = 0, match_ro = 0, match_clr = 0;
+    uint32_t match_w = 0, match_h = 0, match_s = 0, max_raw_draws = 0;
+    if (!out || !w || !h) goto done;
+    if (ad_overflow) { reason = "frame-overflow-or-destroyed"; reason_bit = 1u << 0; goto done; }
     for (unsigned i = 0; i < ad_count; ++i) {
         AdPass pass = ad_frame[i].pass;
         AdImage *img = ad_find_image_locked(ad_frame[i].device, pass.image);
         if (!img || img->height != h || (img->width != w && img->width != 2ull * w)) continue;
-        if (pass.invalidate || pass.draws < AD_MIN_DRAWS) {
-            // A later clear or short pass can still destroy an earlier candidate.
-            for (unsigned j = 0; j < n; ++j)
-                if (images[j] == img && passes[j].slice == pass.slice) goto done;
+        if (!matching_passes) { match_w = img->width; match_h = img->height; match_s = img->samples; }
+        matching_passes++;
+        if (pass.discard_store) match_disc++;
+        if (pass.read_only) match_ro++;
+        if (pass.cleared) match_clr++;
+        if (pass.slice >= img->layers) {
+            reason = "slice-out-of-range"; reason_bit = 1u << 4; goto done;
+        }
+        int existing = -1;
+        for (unsigned j = 0; j < raw_n; ++j)
+            if (images[j] == img && passes[j].slice == pass.slice) { existing = (int)j; break; }
+        if (pass.discard_store) {
+            if (existing >= 0) {
+                passes[existing].draws = 0;
+                passes[existing].discard_store = 1;
+            }
             continue;
         }
-        if (n == 2 || pass.slice >= img->layers) goto done;
-        images[n] = img;
-        passes[n++] = pass;
+        if (pass.read_only) {
+            // storeOp == NONE: read-only depth test pass preserves existing depth without modifying it.
+            continue;
+        }
+        if (pass.cleared) {
+            if (existing >= 0) {
+                // Re-clearing the same single-eye image destroys eye 0 if it already had full draws;
+                // for side-by-side (2x width) or a fresh clear before draws, reset and track the new clear.
+                if (img->width == w && passes[existing].draws >= AD_MIN_DRAWS) {
+                    reason = "same-image-same-slice-reused"; reason_bit = 1u << 11; goto done;
+                }
+                passes[existing] = pass;
+            } else {
+                if (raw_n == 4) { reason = "more-than-four-targets"; reason_bit = 1u << 3; goto done; }
+                images[raw_n] = img;
+                passes[raw_n++] = pass;
+            }
+        } else {
+            // loadOp == LOAD with storeOp == STORE: accumulate draws onto the same depth buffer
+            // (DXVK commonly splits a frame into a CLEAR pass followed by multiple LOAD passes).
+            if (existing >= 0) {
+                if (!passes[existing].discard_store) {
+                    passes[existing].draws += pass.draws;
+                }
+            } else {
+                if (raw_n == 4) { reason = "more-than-four-targets"; reason_bit = 1u << 3; goto done; }
+                pass.clear_depth = 1.0f;
+                images[raw_n] = img;
+                passes[raw_n++] = pass;
+            }
+        }
     }
-    if (!n) goto done;
+    // Filter accumulated targets to those with enough 3D draws.
+    for (unsigned j = 0; j < raw_n; ++j) {
+        if (!passes[j].discard_store && passes[j].draws > max_raw_draws) max_raw_draws = passes[j].draws;
+        if (passes[j].discard_store || passes[j].draws < AD_MIN_DRAWS) continue;
+        if (n == 2) { reason = "more-than-two-qualifying-passes"; reason_bit = 1u << 3; goto done; }
+        images[n] = images[j];
+        passes[n++] = passes[j];
+    }
+    if (!n) {
+        reason = ad_count ? (matching_passes ? "matching-passes-too-few-draws" : "no-size-match") : "no-depth-passes-recorded";
+        reason_bit = ad_count ? (matching_passes ? (1u << 5) : (1u << 6)) : (1u << 7);
+        goto done;
+    }
     if (images[0]->width != w) {
-        if (n != 1) goto done;
+        if (n != 1) { reason = "sbs-multiple-passes"; reason_bit = 1u << 8; goto done; }
         images[1] = images[0];
         passes[1] = passes[0];
     } else {
         if (n != 2 || images[1]->width != w || images[0]->device != images[1]->device ||
             images[0]->samples != images[1]->samples ||
-            (passes[0].clear_depth < 0.5f) != (passes[1].clear_depth < 0.5f)) goto done;
+            (passes[0].clear_depth < 0.5f) != (passes[1].clear_depth < 0.5f)) {
+            reason = (n != 2) ? "single-eye-only" : "eye-pair-mismatch";
+            reason_bit = (n != 2) ? (1u << 9) : (1u << 10);
+            goto done;
+        }
         if (images[0] == images[1]) {
-            // A second write to the same slice has already overwritten the first.
-            if (passes[0].slice == passes[1].slice || passes[0].slice > 1 || passes[1].slice > 1) goto done;
+            if (passes[0].slice == passes[1].slice || passes[0].slice > 1 || passes[1].slice > 1) {
+                reason = "same-image-same-slice-reused";
+                reason_bit = 1u << 11;
+                goto done;
+            }
             if (passes[0].slice == 1) {
                 AdPass tmp = passes[0]; passes[0] = passes[1]; passes[1] = tmp;
             }
         }
-        // Separate non-layered targets follow submission order (left then right).
     }
     for (unsigned e = 0; e < 2; ++e) {
-        if (!images[e]->mtl) goto done;
+        if (!images[e]->mtl) { reason = "missing-exported-mtl-texture"; reason_bit = 1u << 12; goto done; }
         if (e && images[0]->width == w && images[0]->mtl == images[1]->mtl &&
-            passes[0].slice == passes[1].slice) goto done;
+            passes[0].slice == passes[1].slice) {
+            reason = "duplicate-mtl-texture";
+            reason_bit = 1u << 13;
+            goto done;
+        }
     }
     for (unsigned e = 0; e < 2; ++e) {
         AdImage *img = images[e];
@@ -451,6 +530,21 @@ EXPORT uint32_t txr_interop_v1_take_depth_pair(uint32_t w, uint32_t h, TxrAutoDe
     }
     ok = 1;
 done:
+    if (!ok && reason) {
+        static uint32_t logged_reasons = 0;
+        if (!(logged_reasons & reason_bit)) {
+            logged_reasons |= reason_bit;
+            uint32_t sample_w = 0, sample_h = 0, sample_s = 0, sample_draws = 0;
+            if (ad_count) {
+                AdImage *first = ad_find_image_locked(ad_frame[0].device, ad_frame[0].pass.image);
+                if (first) { sample_w = first->width; sample_h = first->height; sample_s = first->samples; }
+                sample_draws = ad_frame[0].pass.draws;
+            }
+            fprintf(stderr,
+                    "txr-layer: TXR_VK_AUTO_DEPTH dropped (%s) want=%ux%u ad_count=%u match=%u(m=%ux%u s=%u clr=%u disc=%u ro=%u raw_n=%u max_draws=%u) n=%u first=%ux%u s=%u draws=%u\n",
+                    reason, w, h, ad_count, matching_passes, match_w, match_h, match_s, match_clr, match_disc, match_ro, raw_n, max_raw_draws, n, sample_w, sample_h, sample_s, sample_draws);
+        }
+    }
     ad_count = 0;
     ad_overflow = 0;
     pthread_mutex_unlock(&ad_lock);
@@ -814,6 +908,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL BeginCommandBuffer(VkCommandBuffer cmd, co
         AdCmd *c = ad_find_or_add_cmd_locked(cmd);
         memset(&c->active, 0, sizeof(c->active));
         c->done_count = 0;
+        c->sec_draws = 0;
         pthread_mutex_unlock(&ad_lock);
     }
     return dev_of(cmd)->begin_cmd(cmd, info);
@@ -823,7 +918,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL ResetCommandBuffer(VkCommandBuffer cmd, Vk
     if (auto_depth) {
         pthread_mutex_lock(&ad_lock);
         for (int i = 0; i < MAX_AD_CMDS; i++)
-            if (ad_cmds[i].cmd == cmd) { memset(&ad_cmds[i].active, 0, sizeof(ad_cmds[i].active)); ad_cmds[i].done_count = 0; break; }
+            if (ad_cmds[i].cmd == cmd) { memset(&ad_cmds[i].active, 0, sizeof(ad_cmds[i].active)); ad_cmds[i].done_count = 0; ad_cmds[i].sec_draws = 0; break; }
         pthread_mutex_unlock(&ad_lock);
     }
     return dev_of(cmd)->reset_cmd(cmd, flags);
@@ -854,8 +949,9 @@ static void ad_begin_rp_common(VkCommandBuffer cmd, const VkRenderPassBeginInfo 
                     c->active.image = ad_fbs[i].depth_image;
                     c->active.slice = ad_fbs[i].array_slice;
                     c->active.views = rp->views;
-                    c->active.invalidate = !bi->pClearValues || (uint32_t)rp->clear_att >= bi->clearValueCount;
-                    if (!c->active.invalidate)
+                    c->active.cleared = rp->clear_att >= 0 && bi->pClearValues && (uint32_t)rp->clear_att < bi->clearValueCount;
+                    c->active.discard_store = 0;
+                    if (c->active.cleared)
                         c->active.clear_depth = bi->pClearValues[rp->clear_att].depthStencil.depth;
                     break;
                 }
@@ -889,15 +985,15 @@ static void ad_end_rp_common(VkCommandBuffer cmd)
     }
     pthread_mutex_unlock(&ad_lock);
 }
-static void ad_note_draw(VkCommandBuffer cmd)
+static void ad_note_draw(VkCommandBuffer cmd, uint32_t count)
 {
-    if (!auto_depth) return;
+    if (!auto_depth || !count) return;
     pthread_mutex_lock(&ad_lock);
-    for (int i = 0; i < MAX_AD_CMDS; i++) {
-        if (ad_cmds[i].cmd == cmd) {
-            if (ad_cmds[i].active.image) ad_cmds[i].active.draws++;
-            break;
-        }
+    AdCmd *c = ad_find_or_add_cmd_locked(cmd);
+    if (c->active.image) {
+        c->active.draws += count;
+    } else {
+        c->sec_draws += count;
     }
     pthread_mutex_unlock(&ad_lock);
 }
@@ -922,14 +1018,15 @@ static void ad_begin_rendering_common(VkCommandBuffer cmd, const VkRenderingInfo
     const VkRenderingAttachmentInfo *a = ri->pDepthAttachment;
     if (a && a->imageView && (ri->viewMask == 3 || (!ri->viewMask && ri->layerCount == 1))) {
         VkImageView v = a->resolveMode ? a->resolveImageView : a->imageView;
-        c->active.invalidate = a->loadOp != VK_ATTACHMENT_LOAD_OP_CLEAR ||
-                               (!a->resolveMode && a->storeOp != VK_ATTACHMENT_STORE_OP_STORE);
+        c->active.cleared = a->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR;
+        c->active.discard_store = !a->resolveMode && a->storeOp == VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        c->active.read_only = !a->resolveMode && a->storeOp == VK_ATTACHMENT_STORE_OP_NONE;
         for (int i = 0; v && i < MAX_AD_VIEWS; i++) {
             if (ad_views[i].view != v) continue;
             c->active.image = ad_views[i].image;
             c->active.slice = ad_views[i].base_layer;
             c->active.views = ri->viewMask ? 2 : 1;
-            if (!c->active.invalidate) c->active.clear_depth = a->clearValue.depthStencil.depth;
+            if (c->active.cleared) c->active.clear_depth = a->clearValue.depthStencil.depth;
             break;
         }
     }
@@ -944,13 +1041,70 @@ static VKAPI_ATTR void VKAPI_CALL CmdEndRendering(VkCommandBuffer cmd)
 static VKAPI_ATTR void VKAPI_CALL CmdEndRenderingKHR(VkCommandBuffer cmd)
 { ad_end_rp_common(cmd); dev_of(cmd)->cmd_end_rendering_khr(cmd); }
 static VKAPI_ATTR void VKAPI_CALL CmdDraw(VkCommandBuffer cmd, uint32_t vc, uint32_t ic, uint32_t fv, uint32_t fi)
-{ ad_note_draw(cmd); dev_of(cmd)->cmd_draw(cmd, vc, ic, fv, fi); }
+{ ad_note_draw(cmd, 1); dev_of(cmd)->cmd_draw(cmd, vc, ic, fv, fi); }
 static VKAPI_ATTR void VKAPI_CALL CmdDrawIndexed(VkCommandBuffer cmd, uint32_t ic, uint32_t inst, uint32_t fi, int32_t vo, uint32_t finst)
-{ ad_note_draw(cmd); dev_of(cmd)->cmd_draw_indexed(cmd, ic, inst, fi, vo, finst); }
+{ ad_note_draw(cmd, 1); dev_of(cmd)->cmd_draw_indexed(cmd, ic, inst, fi, vo, finst); }
 static VKAPI_ATTR void VKAPI_CALL CmdDrawIndirect(VkCommandBuffer cmd, VkBuffer b, VkDeviceSize o, uint32_t dc, uint32_t s)
-{ ad_note_draw(cmd); dev_of(cmd)->cmd_draw_indirect(cmd, b, o, dc, s); }
+{ ad_note_draw(cmd, dc ? dc : 1); dev_of(cmd)->cmd_draw_indirect(cmd, b, o, dc, s); }
 static VKAPI_ATTR void VKAPI_CALL CmdDrawIndexedIndirect(VkCommandBuffer cmd, VkBuffer b, VkDeviceSize o, uint32_t dc, uint32_t s)
-{ ad_note_draw(cmd); dev_of(cmd)->cmd_draw_indexed_indirect(cmd, b, o, dc, s); }
+{ ad_note_draw(cmd, dc ? dc : 1); dev_of(cmd)->cmd_draw_indexed_indirect(cmd, b, o, dc, s); }
+static VKAPI_ATTR void VKAPI_CALL CmdDrawIndirectCount(VkCommandBuffer cmd, VkBuffer b, VkDeviceSize o, VkBuffer cb, VkDeviceSize co, uint32_t mdc, uint32_t s)
+{ ad_note_draw(cmd, 1); dev_of(cmd)->cmd_draw_indirect_count(cmd, b, o, cb, co, mdc, s); }
+static VKAPI_ATTR void VKAPI_CALL CmdDrawIndirectCountKHR(VkCommandBuffer cmd, VkBuffer b, VkDeviceSize o, VkBuffer cb, VkDeviceSize co, uint32_t mdc, uint32_t s)
+{ ad_note_draw(cmd, 1); dev_of(cmd)->cmd_draw_indirect_count_khr(cmd, b, o, cb, co, mdc, s); }
+static VKAPI_ATTR void VKAPI_CALL CmdDrawIndexedIndirectCount(VkCommandBuffer cmd, VkBuffer b, VkDeviceSize o, VkBuffer cb, VkDeviceSize co, uint32_t mdc, uint32_t s)
+{ ad_note_draw(cmd, 1); dev_of(cmd)->cmd_draw_indexed_indirect_count(cmd, b, o, cb, co, mdc, s); }
+static VKAPI_ATTR void VKAPI_CALL CmdDrawIndexedIndirectCountKHR(VkCommandBuffer cmd, VkBuffer b, VkDeviceSize o, VkBuffer cb, VkDeviceSize co, uint32_t mdc, uint32_t s)
+{ ad_note_draw(cmd, 1); dev_of(cmd)->cmd_draw_indexed_indirect_count_khr(cmd, b, o, cb, co, mdc, s); }
+static VKAPI_ATTR void VKAPI_CALL CmdDrawMultiEXT(VkCommandBuffer cmd, uint32_t dc, const VkMultiDrawInfoEXT *v, uint32_t ic, uint32_t fi, uint32_t s)
+{ ad_note_draw(cmd, dc ? dc : 1); dev_of(cmd)->cmd_draw_multi_ext(cmd, dc, v, ic, fi, s); }
+static VKAPI_ATTR void VKAPI_CALL CmdDrawMultiIndexedEXT(VkCommandBuffer cmd, uint32_t dc, const VkMultiDrawIndexedInfoEXT *v, uint32_t ic, uint32_t fi, uint32_t s, const int32_t *vo)
+{ ad_note_draw(cmd, dc ? dc : 1); dev_of(cmd)->cmd_draw_multi_indexed_ext(cmd, dc, v, ic, fi, s, vo); }
+static VKAPI_ATTR void VKAPI_CALL CmdExecuteCommands(VkCommandBuffer cmd, uint32_t count, const VkCommandBuffer *cmds)
+{
+    if (auto_depth && count && cmds) {
+        pthread_mutex_lock(&ad_lock);
+        uint32_t total = 0;
+        for (uint32_t k = 0; k < count; ++k) {
+            for (int j = 0; j < MAX_AD_CMDS; ++j) {
+                if (ad_cmds[j].cmd == cmds[k]) {
+                    total += ad_cmds[j].sec_draws;
+                    break;
+                }
+            }
+        }
+        if (total) {
+            for (int i = 0; i < MAX_AD_CMDS; i++) {
+                if (ad_cmds[i].cmd == cmd && ad_cmds[i].active.image) {
+                    ad_cmds[i].active.draws += total;
+                    break;
+                }
+            }
+        }
+        pthread_mutex_unlock(&ad_lock);
+    }
+    dev_of(cmd)->cmd_execute_commands(cmd, count, cmds);
+}
+static VKAPI_ATTR void VKAPI_CALL CmdClearAttachments(VkCommandBuffer cmd, uint32_t count, const VkClearAttachment *atts, uint32_t rc, const VkClearRect *rects)
+{
+    if (auto_depth && atts) {
+        for (uint32_t k = 0; k < count; ++k) {
+            if (atts[k].aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) {
+                pthread_mutex_lock(&ad_lock);
+                for (int i = 0; i < MAX_AD_CMDS; i++) {
+                    if (ad_cmds[i].cmd == cmd && ad_cmds[i].active.image) {
+                        ad_cmds[i].active.cleared = 1;
+                        ad_cmds[i].active.clear_depth = atts[k].clearValue.depthStencil.depth;
+                        break;
+                    }
+                }
+                pthread_mutex_unlock(&ad_lock);
+                break;
+            }
+        }
+    }
+    dev_of(cmd)->cmd_clear_attachments(cmd, count, atts, rc, rects);
+}
 
 static void ad_collect_locked(Dev *d, VkCommandBuffer cmd)
 {
@@ -965,11 +1119,15 @@ static void ad_collect_locked(Dev *d, VkCommandBuffer cmd)
             AdPass pass = c->done[j];
             AdImage *img = ad_find_image_locked(d->device, pass.image);
             if (!img) continue;
-            if (!pass.invalidate && !img->mtl && pass.draws >= AD_MIN_DRAWS) {
+            if (!pass.discard_store && !img->mtl && (pass.draws > 0 || pass.cleared)) {
                 VkExportMetalTextureInfoEXT ti = {VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT, NULL,
                     img->image, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_IMAGE_ASPECT_PLANE_0_BIT};
                 VkExportMetalObjectsInfoEXT oi = {VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT, &ti};
                 d->export_metal(d->device, &oi);
+                if (!ti.mtlTexture) {
+                    ti.plane = VK_IMAGE_ASPECT_DEPTH_BIT;
+                    d->export_metal(d->device, &oi);
+                }
                 img->mtl = ti.mtlTexture;
             }
             ad_frame[ad_count++] = (AdCandidate){d->device, pass};
@@ -1025,6 +1183,10 @@ static PFN_vkVoidFunction device_intercept(const char *n)
         I(CmdEndRenderPass) I(CmdEndRenderPass2) I(CmdEndRenderPass2KHR)
         I(CmdBeginRendering) I(CmdBeginRenderingKHR) I(CmdEndRendering) I(CmdEndRenderingKHR)
         I(CmdDraw) I(CmdDrawIndexed) I(CmdDrawIndirect) I(CmdDrawIndexedIndirect)
+        I(CmdDrawIndirectCount) I(CmdDrawIndirectCountKHR)
+        I(CmdDrawIndexedIndirectCount) I(CmdDrawIndexedIndirectCountKHR)
+        I(CmdDrawMultiEXT) I(CmdDrawMultiIndexedEXT)
+        I(CmdExecuteCommands) I(CmdClearAttachments)
         I(QueueSubmit) I(QueueSubmit2) I(QueueSubmit2KHR)
     }
 #undef I
