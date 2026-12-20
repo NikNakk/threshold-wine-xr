@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Win32 DXMT exposes borrowed Metal objects as UINT64, never guest pointers.
 #include <d3d11_4.h>
+#include "depth_d3d11.h"
 #include "wow64_vulkan.h"
 #include "dxmt_native_interop.h"
 
@@ -224,6 +225,7 @@ extern "C" XrResult WINAPI xrEnumerateSwapchainImages(XrSwapchain swap, uint32_t
         desc.MipLevels = desc.SampleDesc.Count = 1;
         desc.Format = (DXGI_FORMAT)c->info.format;
         desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        set_depth_bindings(desc);
         for (unsigned j = 0; XR_SUCCEEDED(result) && j < c->count; ++j)
             if (FAILED(state.device->ImportMetalTexture(textures[j], &desc, &c->images[j])))
                 result = XR_ERROR_GRAPHICS_DEVICE_INVALID;

@@ -104,3 +104,10 @@ clang -arch x86_64 -shared -I"${repo}/tests/in_process" \
  -o "${root}/x86_64-unix/wine_metal_probe.so"
 x86_64-w64-mingw32-g++ -static -I"${OPENXR_SOURCE_DIR}/include" \
  "${repo}/tests/windows/in_process_swapchain.cpp" -ld3d11 -ldxguid -o "${root}/in_process_swapchain.exe"
+
+# Host architecture, using the same generated ABI and native swapchain adapter as the bridge.
+clang -D__WINESRC__ -D_WIN64 -DWINE_NO_LONG_TYPES -DWINE_UNIX_LIB "${inc[@]}" \
+ "${repo}/tests/in_process/depth_layer_test.c" "${repo}/src/in_process/graphics_native.m" \
+ -framework Metal -framework Foundation -framework CoreGraphics -framework ImageIO \
+ -Wl,-dead_strip -o "${root}/depth_layer_test"
+"${root}/depth_layer_test"

@@ -27,7 +27,7 @@ static NTSTATUS wow_available(void *args)
 static int supported32(const char *s)
 {
     return !strcmp(s, "XR_KHR_vulkan_enable") || !strcmp(s, "XR_KHR_D3D11_enable") || !strcmp(s, "XR_KHR_visibility_mask") ||
-           !strcmp(s, "XR_FB_display_refresh_rate") ||
+           !strcmp(s, XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME) || !strcmp(s, "XR_FB_display_refresh_rate") ||
            !strcmp(s, "XR_KHR_win32_convert_performance_counter_time");
 }
 
@@ -131,7 +131,9 @@ static NTSTATUS wow_xrCreateSwapchain(void *args)
     wine_XrSwapchain *swap = calloc(1, sizeof(*swap));
     if (!swap) { w->result = XR_ERROR_OUT_OF_MEMORY; return 0; }
     swap->session = (wine_XrSession *)w->session;
-    read_XrSwapchainCreateInfo(&swap->info, ptr32(w->createInfo));
+    const win32_XrSwapchainCreateInfo *src = ptr32(w->createInfo);
+    if (src->next) { free(swap); return invalid(&w->result); }
+    read_XrSwapchainCreateInfo(&swap->info, src);
     w->result = wine_xrCreateSwapchain(w->session, &swap->info, &swap->host_swapchain);
     if (XR_SUCCEEDED(w->result)) *out = (XrSwapchain)swap;
     else free(swap);
@@ -216,6 +218,7 @@ static NTSTATUS wow_xrPollEvent(void *args)
     return 0;
 }
 
+#include "depth_layer.h"
 static NTSTATUS wow_xrEndFrame(void *args)
 {
     win32_xrEndFrame_params *w = args;
@@ -227,6 +230,7 @@ static NTSTATUS wow_xrEndFrame(void *args)
     const XrCompositionLayerBaseHeader *layers[16];
     XrCompositionLayerProjection proj[16];
     XrCompositionLayerProjectionView views[16][4];
+    XrCompositionLayerDepthInfoKHR depths[16][4];
     XrCompositionLayerQuad quad[16];
     for (unsigned i = 0; i < src->layerCount; ++i) {
         win32_XrCompositionLayerProjection *p = ptr32(list[i]);
@@ -243,7 +247,16 @@ static NTSTATUS wow_xrEndFrame(void *args)
             for (unsigned j = 0; j < p->viewCount; ++j) {
                 read_XrCompositionLayerProjectionView(&views[i][j], &v[j]);
                 XrSwapchainSubImage *image = &views[i][j].subImage;
-                if (!image->swapchain || v[j].next) return invalid(&w->result);
+                if (!image->swapchain) return invalid(&w->result);
+                if (v[j].next) {
+                    const win32_XrCompositionLayerDepthInfoKHR *depth = ptr32(v[j].next);
+                    if (depth->type != XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR || depth->next)
+                        return invalid(&w->result);
+                    read_XrCompositionLayerDepthInfoKHR(&depths[i][j], depth);
+                    if (!translate_depth_layer(wine_session_from_handle(w->session), &depths[i][j]))
+                        return invalid(&w->result);
+                    views[i][j].next = &depths[i][j];
+                }
                 image->swapchain = wine_swapchain_from_handle(image->swapchain)->host_swapchain;
             }
             proj[i].views = views[i];

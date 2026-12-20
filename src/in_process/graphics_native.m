@@ -16,15 +16,25 @@
 #include <stdio.h>
 #include "graphics_vulkan.h"
 static wine_XrSession *active_session;
-static const int64_t dxgi_formats[] = {28, 29, 87, 91, 10};
-static const int64_t vulkan_formats[] = {37, 43, 44, 50, 97};
-static const int64_t metal_formats[] = {70, 71, 80, 81, 112};
-static int64_t map_format(int64_t format, int to_metal, int vulkan)
+// Only expose depth formats with an exact representation on both sides.
+static const struct { int64_t dxgi, vk, metal; bool depth; } formats[] = {
+    {28, 37, MTLPixelFormatRGBA8Unorm, false},
+    {29, 43, MTLPixelFormatRGBA8Unorm_sRGB, false},
+    {87, 44, MTLPixelFormatBGRA8Unorm, false},
+    {91, 50, MTLPixelFormatBGRA8Unorm_sRGB, false},
+    {10, 97, MTLPixelFormatRGBA16Float, false},
+    {40, 126, MTLPixelFormatDepth32Float, true},
+    {20, 130, MTLPixelFormatDepth32Float_Stencil8, true},
+    {55, 124, MTLPixelFormatDepth16Unorm, true},
+};
+static int64_t map_format(int64_t format, int to_metal, const wine_XrSession *session)
 {
-    const int64_t *app_formats = vulkan ? vulkan_formats : dxgi_formats;
-    for (unsigned i = 0; i < ARRAY_SIZE(dxgi_formats); ++i)
-        if (format == (to_metal ? app_formats[i] : metal_formats[i]))
-            return to_metal ? metal_formats[i] : app_formats[i];
+    for (unsigned i = 0; i < ARRAY_SIZE(formats); ++i) {
+        if (formats[i].depth && !session->instance->depth_layers_enabled) continue;
+        int64_t guest = session->vulkan ? formats[i].vk : formats[i].dxgi;
+        if (format == (to_metal ? guest : formats[i].metal))
+            return to_metal ? formats[i].metal : guest;
+    }
     return 0;
 }
 void mw_native_instance_cleanup(wine_XrInstance *instance)
@@ -99,7 +109,7 @@ XrResult wine_xrEnumerateSwapchainFormats(XrSession session, uint32_t capacity, 
     result = g_xr_host_instance_dispatch_table.p_xrEnumerateSwapchainFormats(wrapper->host_session, native_count, &native_count, native);
     *count = 0;
     if (XR_SUCCEEDED(result)) for (uint32_t i = 0; i < native_count; ++i) {
-        int64_t mapped = map_format(native[i], 0, wrapper->vulkan);
+        int64_t mapped = map_format(native[i], 0, wrapper);
         if (mapped) {
             if (formats && *count < capacity) formats[*count] = mapped;
             ++*count;
@@ -115,17 +125,23 @@ XrResult wine_xrCreateSwapchain(XrSession session, const XrSwapchainCreateInfo *
     fprintf(stderr, "wineopenxr: swapchain %ux%u array=%u samples=%u usage=%#llx format=%lld\n", info->width,
             info->height, info->arraySize, info->sampleCount, (unsigned long long)info->usageFlags, (long long)info->format);
     XrSwapchainCreateInfo native = *info;
-    native.format = map_format(info->format, 1, wine_session_from_handle(session)->vulkan);
+    native.format = map_format(info->format, 1, wine_session_from_handle(session));
     if (!native.format) return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
+    const bool depth = native.format == MTLPixelFormatDepth32Float ||
+                       native.format == MTLPixelFormatDepth32Float_Stencil8 || native.format == MTLPixelFormatDepth16Unorm;
+    if (depth != ((info->usageFlags & XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0) ||
+        (depth && (info->next || (info->usageFlags & XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT))))
+        return XR_ERROR_FEATURE_UNSUPPORTED;
     const XrSwapchainCreateInfoFoveationFB *foveation = info->next;
     bool valid_next = !foveation ||
         ((wine_session_from_handle(session)->instance->foveation_extensions & (1u << 1)) &&
          foveation->type == XR_TYPE_SWAPCHAIN_CREATE_INFO_FOVEATION_FB && !foveation->next);
     if (!valid_next || info->faceCount != 1 || info->sampleCount != 1 || info->mipCount != 1 || !info->arraySize ||
         (info->usageFlags & ~(XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT |
+                             XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
                              XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT |
                              XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT))) {
-        fprintf(stderr, "wineopenxr: unsupported color swapchain next=%p faces=%u samples=%u mips=%u array=%u usage=0x%llx\n",
+        fprintf(stderr, "wineopenxr: unsupported swapchain next=%p faces=%u samples=%u mips=%u array=%u usage=0x%llx\n",
                 info->next, info->faceCount, info->sampleCount, info->mipCount, info->arraySize,
                 (unsigned long long)info->usageFlags);
         return XR_ERROR_FEATURE_UNSUPPORTED;
@@ -137,7 +153,7 @@ XrResult wine_xrCreateSwapchain(XrSession session, const XrSwapchainCreateInfo *
     // runtime map, so submitted images stay ordinary for the compositor.
     XrSwapchainCreateInfoFoveationFB gaze_info = {XR_TYPE_SWAPCHAIN_CREATE_INFO_FOVEATION_FB};
     wine_XrSession *wrapped = wine_session_from_handle(session);
-    if (wrapped->instance->gaze_foveation == 1 && !native.next) native.next = &gaze_info;
+    if (!depth && wrapped->instance->gaze_foveation == 1 && !native.next) native.next = &gaze_info;
     XrResult result = g_xr_host_instance_dispatch_table.p_xrCreateSwapchain(wrapped->host_session, &native, swapchain);
     // Image maps for a Vulkan session, whichever APIs the instance enabled: an OpenVR layer
     // such as xrizer enables D3D11 and Vulkan and renders through either.
@@ -226,7 +242,8 @@ XrResult wine_xrReleaseSwapchainImage(XrSwapchain swapchain, const XrSwapchainIm
 {
     wine_XrSwapchain *wrapper = wine_swapchain_from_handle(swapchain);
     wine_XrSession *session = wrapper->session;
-    if (kk_frame_boundary) kk_frame_boundary();
+    const bool depth = (wrapper->info.usageFlags & XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0;
+    if (!depth && kk_frame_boundary) kk_frame_boundary();
     @autoreleasepool {
         id<MTLCommandBuffer> buffer = [(id<MTLCommandQueue>)session->metal_queue commandBuffer];
         // D3D11 signals the event from DXMT; Vulkan from the application's queue (a timeline
@@ -240,7 +257,7 @@ XrResult wine_xrReleaseSwapchainImage(XrSwapchain swapchain, const XrSwapchainIm
             [blit endEncoding];
         }
         [buffer commit];
-        if (wrapper->capture_texture) capture_release((id<MTLCommandQueue>)session->metal_queue, (id<MTLTexture>)wrapper->capture_texture);
+        if (!depth && wrapper->capture_texture) capture_release((id<MTLCommandQueue>)session->metal_queue, (id<MTLTexture>)wrapper->capture_texture);
         // Monado commits and completes an empty command buffer on this same
         // queue in release, so it waits for the earlier DXMT producer signal.
         return g_xr_host_instance_dispatch_table.p_xrReleaseSwapchainImage(wrapper->host_swapchain, info);

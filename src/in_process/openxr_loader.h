@@ -55,6 +55,7 @@ typedef struct { XrInstance host_instance; void *required_metal_device; uint32_t
     uint32_t display_distortion_enabled; // XR_MNDX_display_distortion, passed through natively
     uint32_t refresh_rate_enabled; // XR_FB_display_refresh_rate, passed through natively
     uint32_t quad_views_enabled; // XR_VARJO_quad_views, passed through natively
+    uint32_t depth_layers_enabled; // XR_KHR_composition_layer_depth
     uint32_t visibility_mask_enabled; // XR_KHR_visibility_mask, passed through natively
     uint32_t foveation_extensions, foveation_d3d11_enabled;
     void *native_get_foveation_metal;

@@ -35,7 +35,7 @@ def mirror(name, body):
 
 # Win32 OpenXR handles are uint64_t, even for dispatchable objects. Only
 # pointer fields shrink. Never pass an array of typed headers straight through.
-types = {'XrCompositionLayerProjection','XrCompositionLayerProjectionView','XrCompositionLayerQuad',
+types = {'XrCompositionLayerDepthInfoKHR','XrCompositionLayerProjection','XrCompositionLayerProjectionView','XrCompositionLayerQuad',
          'XrSpaceVelocity','XrHapticVibration'}
 for name, body in params.items():
     if unsupported.search(name):

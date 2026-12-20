@@ -6,8 +6,10 @@
 // the D3D translation layer in use.
 #include "openxr_loader.h"
 #include "bridge_log.h"
+#include "depth_layer.h"
 #include "mndx_display_distortion.h"
 #include <d3d11_4.h>
+#include "depth_d3d11.h"
 #include <dxgi1_2.h>
 #include <math.h>
 #include <stdio.h>
@@ -238,6 +240,7 @@ extern "C" XrResult WINAPI xrEnumerateSwapchainImages(XrSwapchain swapchain, uin
         desc.Width = wrapper->info.width; desc.Height = wrapper->info.height; desc.ArraySize = wrapper->info.arraySize;
         desc.MipLevels = 1; desc.SampleDesc.Count = 1; desc.Format = (DXGI_FORMAT)wrapper->info.format;
         desc.Usage = D3D11_USAGE_DEFAULT; desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        set_depth_bindings(desc);
         GraphicsInterop *interop = session->interop;
         uint32_t zero_copy = 0, iosurface = 0;
         if (XR_SUCCEEDED(result)) for (uint32_t i = 0; i < state->count; ++i) {
@@ -634,6 +637,7 @@ extern "C" XrResult WINAPI xrEndFrame(XrSession session, const XrFrameEndInfo *i
     XrFrameEndInfo native = *info;
     NativeLayer copies[MAX_FRAME_LAYERS];
     XrCompositionLayerProjectionView views[MAX_FRAME_LAYERS][4];
+    XrCompositionLayerDepthInfoKHR depths[MAX_FRAME_LAYERS][4];
     const XrCompositionLayerBaseHeader *layers[MAX_FRAME_LAYERS];
     bool first_projection = true;
     for (uint32_t l = 0; l < info->layerCount; ++l) {
@@ -694,7 +698,15 @@ extern "C" XrResult WINAPI xrEndFrame(XrSession session, const XrFrameEndInfo *i
         }
         for (unsigned i = 0; i < projection.viewCount; ++i) {
             views[l][i] = projection.views[i];
-            if (views[l][i].next || !views[l][i].subImage.swapchain) return XR_ERROR_LAYER_INVALID;
+            if (!views[l][i].subImage.swapchain) return XR_ERROR_LAYER_INVALID;
+            if (views[l][i].next) {
+                const auto *depth = (const XrCompositionLayerDepthInfoKHR *)views[l][i].next;
+                if (depth->type != XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR) return XR_ERROR_LAYER_INVALID;
+                depths[l][i] = *depth;
+                if (!translate_depth_layer(wine_session_from_handle(session), &depths[l][i]))
+                    return XR_ERROR_LAYER_INVALID;
+                views[l][i].next = &depths[l][i];
+            }
             views[l][i].subImage.swapchain = wine_swapchain_from_handle(views[l][i].subImage.swapchain)->host_swapchain;
         }
         projection.views = views[l];

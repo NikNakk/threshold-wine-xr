@@ -92,3 +92,28 @@ When the selected header declares `IDXMTNativeContext2`, the probe enables the s
 DXMT interfaces as the bridge. With DXMT, look for both rate-map clear checks on
 the private 2D texture. They exercise the frame and render-target interfaces with
 null maps. Verify active map rendering and gaze accuracy separately. `in_process_swapchain.exe` verifies runtime-owned image readback and needs the built `wine_metal_probe` helper and a working native runtime. The native runtime may activate a headset when a probe connects; the source-only CMake checks do not connect to OpenXR.
+
+### Experimental projection depth
+
+Set `MWXR_DEPTH_LAYERS=1` in the Wine environment before instance creation.
+The bridge exposes `XR_KHR_composition_layer_depth` only when the native runtime
+also exposes it. The application must enable the extension and submit a depth
+subimage on each projection view. xrizer can obtain it from OpenVR depth
+submissions or, separately, experimental `DXMT_AUTO_DEPTH=1` capture.
+Capture is heuristic. Verify eye assignment and clip distances before relying
+on it. Enabling depth does not force application pacing or synthesis.
+
+Rebuild the PE DLL and its matching Unix module together. For D3D11 use DXMT
+with single-sample typeless depth imports in `ImportNativeTextureObject`.
+Vulkan and D3D11 support the runtime's matching D32, D32S8 and D16 formats.
+D24S8 is not converted. Use single-sample, single-mip depth swapchains with
+depth/stencil attachment usage. Runtime Metal images retain their existing
+ownership and release synchronization. Depth releases do not advance the
+colour frame boundary or acquire a gaze rate map.
+
+The gate build runs `depth_layer_test` with generated OpenXR types and a
+stub runtime. It checks both format tables, extension gating, usage, reversed
+clip planes, stereo indices and invalid chains. It does not exercise a game,
+a real DXMT import or headset presentation. For live verification use an
+isolated Wine prefix and check for depth swapchains in the bridge log and
+projection-depth layers in Monado. A colour-only submission remains valid.

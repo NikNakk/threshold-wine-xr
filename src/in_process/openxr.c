@@ -100,6 +100,13 @@ static int native_extension_present(const char *name)
     return found;
 }
 
+static const char *const depth_extension = XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME;
+static int depth_available(void)
+{
+    const char *opt = getenv("MWXR_DEPTH_LAYERS");
+    return opt && !strcmp(opt, "1") && native_extension_present(depth_extension);
+}
+
 static int foveation_d3d11_available(void)
 {
     return native_extension_present(XR_MNDX_FOVEATION_METAL_EXTENSION_NAME) &&
@@ -139,6 +146,8 @@ XrResult wine_xrCreateInstance(const XrInstanceCreateInfo *info, XrInstance *ins
             wrapper->refresh_rate_enabled = 1;
         } else if (!strcmp(name, quad_views_extension) && native_extension_present(quad_views_extension)) {
             wrapper->quad_views_enabled = 1;
+        } else if (!strcmp(name, depth_extension) && depth_available()) {
+            wrapper->depth_layers_enabled = 1;
         } else if (!strcmp(name, visibility_mask_extension) && native_extension_present(visibility_mask_extension)) {
             // A plain session function and an event; the PE side translates the event's session.
             wrapper->visibility_mask_enabled = 1;
@@ -169,6 +178,7 @@ XrResult wine_xrCreateInstance(const XrInstanceCreateInfo *info, XrInstance *ins
     if (wrapper->display_distortion_enabled) native_names[native_count++] = display_distortion_extension;
     if (wrapper->refresh_rate_enabled) native_names[native_count++] = refresh_rate_extension;
     if (wrapper->quad_views_enabled) native_names[native_count++] = quad_views_extension;
+    if (wrapper->depth_layers_enabled) native_names[native_count++] = depth_extension;
     if (wrapper->visibility_mask_enabled) native_names[native_count++] = visibility_mask_extension;
     for (uint32_t j = 0; j < ARRAY_SIZE(foveation_extensions); ++j)
         if (wrapper->foveation_extensions & (1u << j)) native_names[native_count++] = foveation_extensions[j];
@@ -353,6 +363,10 @@ XrResult wine_xrEnumerateInstanceExtensionProperties(const char *layer, uint32_t
     if (native_extension_present(quad_views_extension) && !(quad && !strcmp(quad, "0"))) {
         names[exposed] = quad_views_extension;
         versions[exposed++] = 1;
+    }
+    if (depth_available()) {
+        names[exposed] = depth_extension;
+        versions[exposed++] = XR_KHR_composition_layer_depth_SPEC_VERSION;
     }
     // MWXR_VISIBILITY_MASK=0 hides the runtime's hidden-area mesh from applications.
     const char *mask = getenv("MWXR_VISIBILITY_MASK");
