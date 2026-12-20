@@ -117,3 +117,36 @@ clip planes, stereo indices and invalid chains. It does not exercise a game,
 a real DXMT import or headset presentation. For live verification use an
 isolated Wine prefix and check for depth swapchains in the bridge log and
 projection-depth layers in Monado. A colour-only submission remains valid.
+
+### Opt-in Vulkan depth capture
+
+Use matching bridge and interop layer builds with `TXR_VK_AUTO_DEPTH=1`.
+Explicit projection depth takes priority. The bridge consumes a stereo pair
+atomically at frame end. Older bridge/layer combinations omit automatic depth.
+The feature is experimental and assumes one active session. It does not
+reconstruct the projection matrix or determine near/far planes from a texture.
+
+Supported inputs include two distinct eye-sized depth targets submitted left
+then right, a two-slice stereo array, or one double-width side-by-side target.
+The layer looks for at least 16 draws in a cleared, stored depth pass at the
+exact eye extent. It prefers an explicit depth resolve. It ignores transient
+sources, multi-subpass render passes, imageless framebuffers and secondary
+command buffer draws. It cannot infer eye identity from unrelated, unlabelled
+passes. Right-first independent images and rendering for multiple concurrent
+views require explicit depth. Reusing a single image slice, missing one eye,
+or finding extra matching candidates causes colour-only fallback.
+
+The layer never waits for the Vulkan queue to idle. The bridge converts depth
+on the session queue after the colour producer wait, and checks completion
+before release. This final synchronous wait is still a potential latency cost.
+For multisampling without a supplied resolve the shader uses sample zero.
+
+After building the in-process gate, run on a Metal GPU with
+
+```sh
+MTL_DEBUG_LAYER=1 build-in-process/gate/auto_depth_test
+```
+
+This test injects exported Metal textures into the layer and uses a stub
+OpenXR runtime. It checks the real bridge shaders and stereo readbacks,
+ambiguous frames, discarded stores, multiview, and failed release.

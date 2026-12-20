@@ -111,3 +111,11 @@ clang -D__WINESRC__ -D_WIN64 -DWINE_NO_LONG_TYPES -DWINE_UNIX_LIB "${inc[@]}" \
  -framework Metal -framework Foundation -framework CoreGraphics -framework ImageIO \
  -Wl,-dead_strip -o "${root}/depth_layer_test"
 "${root}/depth_layer_test"
+
+# Compile the isolated Metal regression test, runnable on a GPU host with
+# MTL_DEBUG_LAYER=1 "$root/auto_depth_test". No headset or Wine prefix required.
+clang -fobjc-arc -I"$vulkan_headers" -c "$repo/tests/in_process/auto_depth_layer.m" -o "$root/auto_depth_layer.o"
+clang -D__WINESRC__ -D_WIN64 -DWINE_NO_LONG_TYPES -DWINE_UNIX_LIB "${inc[@]}" \
+ "$repo/tests/in_process/auto_depth_test.m" "$root/auto_depth_layer.o" \
+ -framework Metal -framework Foundation -framework CoreGraphics -framework ImageIO -framework IOSurface \
+ -Wl,-dead_strip -o "$root/auto_depth_test"

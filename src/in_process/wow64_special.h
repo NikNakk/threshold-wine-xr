@@ -268,6 +268,8 @@ static NTSTATUS wow_xrEndFrame(void *args)
             layers[i] = (void *)&proj[i];
         } else { w->result = XR_ERROR_LAYER_INVALID; return 0; }
     }
+    extern void txr_drop_vk_auto_depth(void);
+    txr_drop_vk_auto_depth();
     info.layers = layers;
     w->result = g_xr_host_instance_dispatch_table.p_xrEndFrame(
         wine_session_from_handle(w->session)->host_session, &info);

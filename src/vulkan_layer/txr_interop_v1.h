@@ -52,9 +52,8 @@ typedef void (*txr_interop_v1_unregister_fn)(uint32_t token);
 // Not retained: Metal devices live for the process.
 typedef void *(*txr_interop_v1_metal_device_fn)(const uint8_t *uuid);
 
-// Opt-in Vulkan auto-depth capture (TXR_VK_AUTO_DEPTH=1): returns a retained id<MTLTexture>
-// (single-sample or MSAA) for eye 0/1 captured from the highest-draw-count eye-sized depth
-// render pass. Caller releases mtl_texture via CFRelease. Returns 1 on success, 0 if none.
+// Atomically consume both eyes, each retained for the caller to CFRelease.
+// Passing NULL drops all pending candidates at an unused frame boundary.
 typedef struct {
     void *mtl_texture;
     uint32_t width;
@@ -63,8 +62,11 @@ typedef struct {
     uint32_t array_slice;
     float clear_depth;
 } TxrAutoDepthEye;
+// Legacy callers without a frame boundary cannot safely consume partial pairs.
 typedef uint32_t (*txr_interop_v1_acquire_auto_depth_fn)(
     uint32_t eye, uint32_t expected_w, uint32_t expected_h, TxrAutoDepthEye *out);
+typedef uint32_t (*txr_interop_v1_take_depth_pair_fn)(
+    uint32_t expected_w, uint32_t expected_h, TxrAutoDepthEye *out);
 #ifdef __cplusplus
 }
 #endif

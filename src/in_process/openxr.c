@@ -446,10 +446,13 @@ XrResult wine_xrConvertTimeToWin32PerformanceCounterKHR(XrInstance instance, XrT
 
 XrResult wine_xrEndFrame(XrSession session, const XrFrameEndInfo *frameEndInfo)
 {
+    extern void txr_drop_vk_auto_depth(void);
     extern int txr_attach_vk_auto_depth(wine_XrSession *, XrCompositionLayerProjection *,
                                         XrCompositionLayerProjectionView *, XrCompositionLayerDepthInfoKHR *);
     wine_XrSession *s = wine_session_from_handle(session);
-    if (!frameEndInfo || !frameEndInfo->layerCount || !s->instance->depth_layers_enabled) {
+    if (!frameEndInfo || !frameEndInfo->layerCount || frameEndInfo->layerCount > 16 ||
+        !s->instance->depth_layers_enabled) {
+        txr_drop_vk_auto_depth();
         return g_xr_host_instance_dispatch_table.p_xrEndFrame(s->host_session, frameEndInfo);
     }
     const char *vk_ad = getenv("TXR_VK_AUTO_DEPTH");
@@ -479,6 +482,7 @@ XrResult wine_xrEndFrame(XrSession session, const XrFrameEndInfo *frameEndInfo)
         }
     }
     if (!patched) {
+        txr_drop_vk_auto_depth();
         return g_xr_host_instance_dispatch_table.p_xrEndFrame(s->host_session, frameEndInfo);
     }
     XrFrameEndInfo copy = *frameEndInfo;

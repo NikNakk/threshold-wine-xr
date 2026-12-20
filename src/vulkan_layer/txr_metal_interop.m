@@ -45,7 +45,7 @@ typedef struct {
     PFN_vkCmdDraw cmd_draw; PFN_vkCmdDrawIndexed cmd_draw_indexed;
     PFN_vkCmdDrawIndirect cmd_draw_indirect; PFN_vkCmdDrawIndexedIndirect cmd_draw_indexed_indirect;
     PFN_vkQueueSubmit queue_submit; PFN_vkQueueSubmit2 queue_submit2; PFN_vkQueueSubmit2 queue_submit2_khr;
-    PFN_vkQueueWaitIdle queue_wait_idle;
+    VkDevice device;
     PFN_vkExportMetalObjectsEXT export_metal;
     int metal; id<MTLDevice> mtl;
 } Dev;
@@ -245,7 +245,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice pd, const Vk
         (PFN_vkCmdDraw)gdpa(*out, "vkCmdDraw"), (PFN_vkCmdDrawIndexed)gdpa(*out, "vkCmdDrawIndexed"),
         (PFN_vkCmdDrawIndirect)gdpa(*out, "vkCmdDrawIndirect"), (PFN_vkCmdDrawIndexedIndirect)gdpa(*out, "vkCmdDrawIndexedIndirect"),
         (PFN_vkQueueSubmit)gdpa(*out, "vkQueueSubmit"), (PFN_vkQueueSubmit2)gdpa(*out, "vkQueueSubmit2"),
-        (PFN_vkQueueSubmit2)gdpa(*out, "vkQueueSubmit2KHR"), (PFN_vkQueueWaitIdle)gdpa(*out, "vkQueueWaitIdle"),
+        (PFN_vkQueueSubmit2)gdpa(*out, "vkQueueSubmit2KHR"), *out,
         has ? (PFN_vkExportMetalObjectsEXT)gdpa(*out, "vkExportMetalObjectsEXT") : NULL,
         has, nil};
     VkPhysicalDeviceIDProperties id = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
@@ -303,7 +303,7 @@ static int is_depth_vk_format(VkFormat f)
 // --- opt-in Vulkan auto-depth capture (TXR_VK_AUTO_DEPTH=1) -----------------------------
 enum {
     MAX_AD_IMAGES = 128, MAX_AD_VIEWS = 256, MAX_AD_RPS = 256, MAX_AD_FBS = 256,
-    MAX_AD_CMDS = 256, MAX_AD_PASSES_PER_CMD = 4, AD_MIN_DRAWS = 16
+    MAX_AD_CMDS = 256, MAX_AD_PASSES_PER_CMD = 16, AD_MIN_DRAWS = 16
 };
 typedef struct {
     VkDevice device; VkImage image; VkFormat format;
@@ -311,24 +311,21 @@ typedef struct {
     id<MTLTexture> mtl;
 } AdImage;
 typedef struct { VkDevice device; VkImageView view; VkImage image; uint32_t base_layer; } AdView;
-typedef struct { VkDevice device; VkRenderPass rp; int depth_att; int depth_clears; } AdRp;
-typedef struct { VkDevice device; VkFramebuffer fb; VkImage depth_image; uint32_t array_slice; } AdFb;
-typedef struct { VkImage image; uint32_t slice; float clear_depth; uint32_t draws; } AdPass;
+typedef struct { VkDevice device; VkRenderPass rp; int depth_att, clear_att; uint32_t views; } AdRp;
+typedef struct { VkDevice device; VkFramebuffer fb; VkImage depth_image; uint32_t array_slice; int depth_att; } AdFb;
+typedef struct { VkImage image; uint32_t slice; float clear_depth; uint32_t draws, views; int invalidate; } AdPass;
 typedef struct {
     VkCommandBuffer cmd;
     AdPass active;
     AdPass done[MAX_AD_PASSES_PER_CMD];
     uint32_t done_count;
 } AdCmd;
-typedef struct {
-    VkDevice device;
-    VkImage src_image;
-    id<MTLTexture> mtl;
-    uint32_t width, height, samples, slice;
-    float clear_depth;
-    uint64_t seq;
-    int valid;
-} AdCaptured;
+// Bounded per-frame history. Never silently truncate a stereo pair.
+enum { MAX_AD_FRAME = 64 };
+typedef struct { VkDevice device; AdPass pass; } AdCandidate;
+static AdCandidate ad_frame[MAX_AD_FRAME];
+static unsigned ad_count;
+static int ad_overflow;
 
 static pthread_mutex_t ad_lock = PTHREAD_MUTEX_INITIALIZER;
 static AdImage ad_images[MAX_AD_IMAGES];
@@ -336,11 +333,6 @@ static AdView ad_views[MAX_AD_VIEWS];
 static AdRp ad_rps[MAX_AD_RPS];
 static AdFb ad_fbs[MAX_AD_FBS];
 static AdCmd ad_cmds[MAX_AD_CMDS];
-static AdCaptured ad_eyes[2];
-static uint32_t ad_next_eye = 0;
-static uint64_t ad_seq = 0;
-static int ad_logged = 0;
-
 static AdImage *ad_find_image_locked(VkDevice dev, VkImage img)
 {
     for (int i = 0; i < MAX_AD_IMAGES; i++)
@@ -379,11 +371,9 @@ static void ad_untrack_image(VkDevice dev, VkImage img)
             ad_images[i].mtl = nil;
             ad_images[i] = (AdImage){0};
         }
-    for (int e = 0; e < 2; e++)
-        if (ad_eyes[e].device == dev && ad_eyes[e].src_image == img) {
-            ad_eyes[e].mtl = nil;
-            ad_eyes[e].valid = 0;
-        }
+    for (unsigned i = 0; i < ad_count; ++i)
+        if (ad_frame[i].device == dev && ad_frame[i].pass.image == img)
+            ad_overflow = 1;
     pthread_mutex_unlock(&ad_lock);
 }
 static void ad_untrack_device(VkDevice dev)
@@ -393,41 +383,78 @@ static void ad_untrack_device(VkDevice dev)
     for (int i = 0; i < MAX_AD_VIEWS; i++) if (ad_views[i].device == dev) ad_views[i] = (AdView){0};
     for (int i = 0; i < MAX_AD_RPS; i++) if (ad_rps[i].device == dev) ad_rps[i] = (AdRp){0};
     for (int i = 0; i < MAX_AD_FBS; i++) if (ad_fbs[i].device == dev) ad_fbs[i] = (AdFb){0};
-    for (int e = 0; e < 2; e++) if (ad_eyes[e].device == dev) { ad_eyes[e].mtl = nil; ad_eyes[e].valid = 0; }
+    for (unsigned i = 0; i < ad_count; ++i)
+        if (ad_frame[i].device == dev) ad_overflow = 1;
     pthread_mutex_unlock(&ad_lock);
 }
 
+// Retain the optional legacy symbol. Older bridges cannot signal skipped
+// frames, so fail closed instead of mixing depth from consecutive frames.
 EXPORT uint32_t txr_interop_v1_acquire_auto_depth(
-    uint32_t eye, uint32_t expected_w, uint32_t expected_h, TxrAutoDepthEye *out)
+    uint32_t eye, uint32_t w, uint32_t h, TxrAutoDepthEye *out)
 {
-    if (!auto_depth || !out) return 0;
-    memset(out, 0, sizeof(*out));
-    pthread_mutex_lock(&ad_lock);
-    uint32_t order[2] = {eye & 1u, (eye ^ 1u) & 1u};
-    for (int k = 0; k < 2; k++) {
-        AdCaptured *c = &ad_eyes[order[k]];
-        if (!c->valid || !c->mtl) continue;
-        if (expected_w && expected_h) {
-            int dw = (int)c->width - (int)expected_w;
-            int dh = (int)c->height - (int)expected_h;
-            // Accept exact eye size or side-by-side stereo width (2x).
-            int exact = (dw >= -4 && dw <= 4 && dh >= -4 && dh <= 4);
-            int sbs = ((int)c->width >= (int)expected_w * 2 - 4 &&
-                       (int)c->width <= (int)expected_w * 2 + 4 && dh >= -4 && dh <= 4);
-            if (!exact && !sbs) continue;
-        }
-        out->mtl_texture = (__bridge_retained void *)c->mtl;
-        out->width = c->width;
-        out->height = c->height;
-        out->sample_count = c->samples;
-        out->array_slice = c->slice;
-        out->clear_depth = c->clear_depth;
-        c->valid = 0;
-        pthread_mutex_unlock(&ad_lock);
-        return 1;
-    }
-    pthread_mutex_unlock(&ad_lock);
+    if (out) memset(out, 0, sizeof(*out));
     return 0;
+}
+
+// Consume a frame atomically. A NULL output discards a skipped or explicit-depth frame.
+// No references escape until the entire stereo pair is known to be usable.
+EXPORT uint32_t txr_interop_v1_take_depth_pair(uint32_t w, uint32_t h, TxrAutoDepthEye *out)
+{
+    if (!auto_depth) return 0;
+    pthread_mutex_lock(&ad_lock);
+    uint32_t ok = 0, n = 0;
+    AdImage *images[2] = {0};
+    AdPass passes[2] = {0};
+    if (!out || !w || !h || ad_overflow) goto done;
+    for (unsigned i = 0; i < ad_count; ++i) {
+        AdPass pass = ad_frame[i].pass;
+        AdImage *img = ad_find_image_locked(ad_frame[i].device, pass.image);
+        if (!img || img->height != h || (img->width != w && img->width != 2ull * w)) continue;
+        if (pass.invalidate || pass.draws < AD_MIN_DRAWS) {
+            // A later clear or short pass can still destroy an earlier candidate.
+            for (unsigned j = 0; j < n; ++j)
+                if (images[j] == img && passes[j].slice == pass.slice) goto done;
+            continue;
+        }
+        if (n == 2 || pass.slice >= img->layers) goto done;
+        images[n] = img;
+        passes[n++] = pass;
+    }
+    if (!n) goto done;
+    if (images[0]->width != w) {
+        if (n != 1) goto done;
+        images[1] = images[0];
+        passes[1] = passes[0];
+    } else {
+        if (n != 2 || images[1]->width != w || images[0]->device != images[1]->device ||
+            images[0]->samples != images[1]->samples ||
+            (passes[0].clear_depth < 0.5f) != (passes[1].clear_depth < 0.5f)) goto done;
+        if (images[0] == images[1]) {
+            // A second write to the same slice has already overwritten the first.
+            if (passes[0].slice == passes[1].slice || passes[0].slice > 1 || passes[1].slice > 1) goto done;
+            if (passes[0].slice == 1) {
+                AdPass tmp = passes[0]; passes[0] = passes[1]; passes[1] = tmp;
+            }
+        }
+        // Separate non-layered targets follow submission order (left then right).
+    }
+    for (unsigned e = 0; e < 2; ++e) {
+        if (!images[e]->mtl) goto done;
+        if (e && images[0]->width == w && images[0]->mtl == images[1]->mtl &&
+            passes[0].slice == passes[1].slice) goto done;
+    }
+    for (unsigned e = 0; e < 2; ++e) {
+        AdImage *img = images[e];
+        out[e] = (TxrAutoDepthEye){(__bridge_retained void *)img->mtl, img->width, img->height,
+                                  img->samples, passes[e].slice, passes[e].clear_depth};
+    }
+    ok = 1;
+done:
+    ad_count = 0;
+    ad_overflow = 0;
+    pthread_mutex_unlock(&ad_lock);
+    return ok;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice device, const VkImageCreateInfo *ci,
@@ -441,6 +468,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice device, const VkImage
     if (!list || list->viewFormatCount < 2 ||
         (uint32_t)list->pViewFormats[list->viewFormatCount - 2] != TXR_INTEROP_V1_IMAGE_MARKER) {
         if (auto_depth && d->metal && is_depth_vk_format(ci->format) &&
+            ci->imageType == VK_IMAGE_TYPE_2D && (ci->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) &&
+            !(ci->usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT) &&
             ci->extent.width >= 512 && ci->extent.height >= 512) {
             VkImageCreateInfo copy = *ci;
             copy.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -638,87 +667,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL SetPrivateDataEXT(VkDevice device, VkObjec
 { return set_private(device, type, handle, slot, data, "vkSetPrivateDataEXT"); }
 
 // --- auto-depth Vulkan command/renderpass/submit hooks ------------------------------------
-static id<MTLTexture> ad_snapshot_mtl_depth(id<MTLTexture> src, uint32_t slice)
-{
-    if (!src || !src.device) return nil;
-    static id<MTLCommandQueue> s_q = nil;
-    static id<MTLRenderPipelineState> s_pso_1x = nil, s_pso_ms = nil;
-    static id<MTLDepthStencilState> s_dss = nil;
-    static pthread_mutex_t s_mtl_lock = PTHREAD_MUTEX_INITIALIZER;
-    pthread_mutex_lock(&s_mtl_lock);
-    if (!s_q) {
-        s_q = [src.device newCommandQueue];
-        NSString *msl =
-            @"#include <metal_stdlib>\n"
-             "using namespace metal;\n"
-             "struct VOut { float4 pos [[position]]; float2 uv; };\n"
-             "vertex VOut v_fs(uint id [[vertex_id]]) {\n"
-             "  VOut o; float2 p = float2((id==1)?3.0:-1.0, (id==2)?3.0:-1.0);\n"
-             "  o.pos = float4(p, 0.0, 1.0); o.uv = p * 0.5 + 0.5; o.uv.y = 1.0 - o.uv.y; return o;\n"
-             "}\n"
-             "struct DOut { float d [[depth(any)]]; };\n"
-             "fragment DOut f_1x(VOut in [[stage_in]], texture2d<float> t [[texture(0)]]) {\n"
-             "  uint2 c = uint2(clamp(in.pos.xy, float2(0.0), float2(t.get_width()-1, t.get_height()-1)));\n"
-             "  DOut o; o.d = t.read(c).x; return o;\n"
-             "}\n"
-             "fragment DOut f_ms(VOut in [[stage_in]], texture2d_ms<float> t [[texture(0)]]) {\n"
-             "  uint2 c = uint2(clamp(in.pos.xy, float2(0.0), float2(t.get_width()-1, t.get_height()-1)));\n"
-             "  DOut o; o.d = t.read(c, 0).x; return o;\n"
-             "}\n";
-        NSError *err = nil;
-        id<MTLLibrary> lib = [src.device newLibraryWithSource:msl options:nil error:&err];
-        if (lib) {
-            MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
-            pd.vertexFunction = [lib newFunctionWithName:@"v_fs"];
-            pd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
-            pd.fragmentFunction = [lib newFunctionWithName:@"f_1x"];
-            s_pso_1x = [src.device newRenderPipelineStateWithDescriptor:pd error:&err];
-            pd.fragmentFunction = [lib newFunctionWithName:@"f_ms"];
-            s_pso_ms = [src.device newRenderPipelineStateWithDescriptor:pd error:&err];
-            MTLDepthStencilDescriptor *dd = [MTLDepthStencilDescriptor new];
-            dd.depthCompareFunction = MTLCompareFunctionAlways;
-            dd.depthWriteEnabled = YES;
-            s_dss = [src.device newDepthStencilStateWithDescriptor:dd];
-        }
-    }
-    id<MTLCommandQueue> q = s_q;
-    id<MTLRenderPipelineState> pso = (src.sampleCount > 1) ? s_pso_ms : s_pso_1x;
-    id<MTLDepthStencilState> dss = s_dss;
-    pthread_mutex_unlock(&s_mtl_lock);
-    if (!q || !pso || !dss) return nil;
-
-    id<MTLTexture> view = src;
-    if (src.textureType == MTLTextureType2DArray && slice < src.arrayLength) {
-        view = [src newTextureViewWithPixelFormat:src.pixelFormat
-                                      textureType:MTLTextureType2D
-                                           levels:NSMakeRange(0, 1)
-                                           slices:NSMakeRange(slice, 1)];
-    }
-    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
-                                                                                  width:src.width
-                                                                                 height:src.height
-                                                                              mipmapped:NO];
-    td.storageMode = MTLStorageModePrivate;
-    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-    id<MTLTexture> dst = [src.device newTextureWithDescriptor:td];
-    if (!dst) return nil;
-
-    id<MTLCommandBuffer> cb = [q commandBuffer];
-    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-    rp.depthAttachment.texture = dst;
-    rp.depthAttachment.loadAction = MTLLoadActionDontCare;
-    rp.depthAttachment.storeAction = MTLStoreActionStore;
-    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-    [enc setRenderPipelineState:pso];
-    [enc setDepthStencilState:dss];
-    [enc setFragmentTexture:view atIndex:0];
-    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    [enc endEncoding];
-    [cb commit];
-    [cb waitUntilCompleted];
-    return dst;
-}
-
 static VKAPI_ATTR VkResult VKAPI_CALL CreateImageView(VkDevice device, const VkImageViewCreateInfo *ci,
                                                       const VkAllocationCallbacks *a, VkImageView *out)
 {
@@ -726,7 +674,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateImageView(VkDevice device, const VkI
     VkResult r = d->create_image_view(device, ci, a, out);
     if (r == VK_SUCCESS && auto_depth) {
         pthread_mutex_lock(&ad_lock);
-        if (ad_find_image_locked(device, ci->image)) {
+        if (ci->subresourceRange.baseMipLevel == 0 &&
+            (ci->subresourceRange.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) &&
+            ad_find_image_locked(device, ci->image)) {
             for (int i = 0; i < MAX_AD_VIEWS; i++) {
                 if (!ad_views[i].view) {
                     ad_views[i] = (AdView){device, *out, ci->image, ci->subresourceRange.baseArrayLayer};
@@ -748,12 +698,12 @@ static VKAPI_ATTR void VKAPI_CALL DestroyImageView(VkDevice device, VkImageView 
     }
     dev_of(device)->destroy_image_view(device, view, a);
 }
-static void ad_record_rp(VkDevice device, VkRenderPass rp, int depth_att, int depth_clears)
+static void ad_record_rp(VkDevice device, VkRenderPass rp, int depth_att, int clear_att, uint32_t views)
 {
     if (depth_att < 0) return;
     pthread_mutex_lock(&ad_lock);
     for (int i = 0; i < MAX_AD_RPS; i++) {
-        if (!ad_rps[i].rp) { ad_rps[i] = (AdRp){device, rp, depth_att, depth_clears}; break; }
+        if (!ad_rps[i].rp) { ad_rps[i] = (AdRp){device, rp, depth_att, clear_att, views}; break; }
     }
     pthread_mutex_unlock(&ad_lock);
 }
@@ -763,15 +713,19 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateRenderPass(VkDevice device, const Vk
     Dev *d = dev_of(device);
     VkResult r = d->create_rp(device, ci, a, out);
     if (r == VK_SUCCESS && auto_depth) {
-        int att = -1, clears = 0;
-        for (uint32_t i = 0; i < ci->attachmentCount; i++) {
-            if (is_depth_vk_format(ci->pAttachments[i].format)) {
-                att = (int)i;
-                clears = (ci->pAttachments[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR);
-                break;
+        if (ci->subpassCount != 1) return r;
+        const VkAttachmentReference *ref = ci->pSubpasses[0].pDepthStencilAttachment;
+        if (!ref || ref->attachment >= ci->attachmentCount) return r;
+        uint32_t att = ref->attachment, mask = 0;
+        for (const VkBaseInStructure *p = ci->pNext; p; p = p->pNext)
+            if (p->sType == VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO) {
+                const VkRenderPassMultiviewCreateInfo *mv = (const void *)p;
+                if (mv->subpassCount) mask = mv->pViewMasks[0];
             }
-        }
-        ad_record_rp(device, *out, att, clears);
+        int stored = ci->pAttachments[att].storeOp == VK_ATTACHMENT_STORE_OP_STORE &&
+                     ci->pAttachments[att].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR;
+        if (mask == 0 || mask == 3)
+            ad_record_rp(device, *out, att, stored ? (int)att : -1, mask ? 2 : 1);
     }
     return r;
 }
@@ -781,15 +735,21 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateRenderPass2Impl(VkDevice device, con
 {
     VkResult r = next(device, ci, a, out);
     if (r == VK_SUCCESS && auto_depth) {
-        int att = -1, clears = 0;
-        for (uint32_t i = 0; i < ci->attachmentCount; i++) {
-            if (is_depth_vk_format(ci->pAttachments[i].format)) {
-                att = (int)i;
-                clears = (ci->pAttachments[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR);
-                break;
+        if (ci->subpassCount != 1) return r;
+        const VkSubpassDescription2 *sp = ci->pSubpasses;
+        const VkAttachmentReference2 *ref = sp->pDepthStencilAttachment;
+        if (!ref || ref->attachment >= ci->attachmentCount || (sp->viewMask && sp->viewMask != 3)) return r;
+        uint32_t src = ref->attachment, att = src;
+        for (const VkBaseInStructure *p = sp->pNext; p; p = p->pNext)
+            if (p->sType == VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE) {
+                const VkSubpassDescriptionDepthStencilResolve *ds = (const void *)p;
+                if (ds->depthResolveMode && ds->pDepthStencilResolveAttachment &&
+                    ds->pDepthStencilResolveAttachment->attachment < ci->attachmentCount)
+                    att = ds->pDepthStencilResolveAttachment->attachment;
             }
-        }
-        ad_record_rp(device, *out, att, clears);
+        int stored = ci->pAttachments[att].storeOp == VK_ATTACHMENT_STORE_OP_STORE &&
+                     ci->pAttachments[src].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR;
+        ad_record_rp(device, *out, att, stored ? (int)src : -1, sp->viewMask ? 2 : 1);
     }
     return r;
 }
@@ -814,7 +774,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateFramebuffer(VkDevice device, const V
 {
     Dev *d = dev_of(device);
     VkResult r = d->create_fb(device, ci, a, out);
-    if (r == VK_SUCCESS && auto_depth && ci->pAttachments) {
+    if (r == VK_SUCCESS && auto_depth && !(ci->flags & VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT) && ci->pAttachments && ci->layers == 1) {
         pthread_mutex_lock(&ad_lock);
         int depth_att = -1;
         for (int i = 0; i < MAX_AD_RPS; i++)
@@ -825,7 +785,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateFramebuffer(VkDevice device, const V
                 if (ad_views[i].device == device && ad_views[i].view == v) {
                     for (int j = 0; j < MAX_AD_FBS; j++) {
                         if (!ad_fbs[j].fb) {
-                            ad_fbs[j] = (AdFb){device, *out, ad_views[i].image, ad_views[i].base_layer};
+                            ad_fbs[j] = (AdFb){device, *out, ad_views[i].image, ad_views[i].base_layer, depth_att};
                             break;
                         }
                     }
@@ -887,15 +847,16 @@ static void ad_begin_rp_common(VkCommandBuffer cmd, const VkRenderPassBeginInfo 
     memset(&c->active, 0, sizeof(c->active));
     for (int i = 0; i < MAX_AD_FBS; i++) {
         if (ad_fbs[i].fb == bi->framebuffer) {
-            c->active.image = ad_fbs[i].depth_image;
-            c->active.slice = ad_fbs[i].array_slice;
-            c->active.clear_depth = 1.0f;
             for (int j = 0; j < MAX_AD_RPS; j++) {
-                if (ad_rps[j].rp == bi->renderPass) {
-                    if (ad_rps[j].depth_clears && bi->pClearValues &&
-                        (uint32_t)ad_rps[j].depth_att < bi->clearValueCount) {
-                        c->active.clear_depth = bi->pClearValues[ad_rps[j].depth_att].depthStencil.depth;
-                    }
+                AdRp *rp = &ad_rps[j];
+                if (rp->rp == bi->renderPass && rp->device == ad_fbs[i].device &&
+                    rp->depth_att == ad_fbs[i].depth_att) {
+                    c->active.image = ad_fbs[i].depth_image;
+                    c->active.slice = ad_fbs[i].array_slice;
+                    c->active.views = rp->views;
+                    c->active.invalidate = !bi->pClearValues || (uint32_t)rp->clear_att >= bi->clearValueCount;
+                    if (!c->active.invalidate)
+                        c->active.clear_depth = bi->pClearValues[rp->clear_att].depthStencil.depth;
                     break;
                 }
             }
@@ -911,8 +872,16 @@ static void ad_end_rp_common(VkCommandBuffer cmd)
     for (int i = 0; i < MAX_AD_CMDS; i++) {
         if (ad_cmds[i].cmd == cmd) {
             AdCmd *c = &ad_cmds[i];
-            if (c->active.image && c->active.draws >= AD_MIN_DRAWS && c->done_count < MAX_AD_PASSES_PER_CMD) {
-                c->done[c->done_count++] = c->active;
+            if (c->active.image) {
+                for (uint32_t v = 0; v < c->active.views; ++v) {
+                    if (c->done_count >= MAX_AD_PASSES_PER_CMD) {
+                        c->done_count = MAX_AD_PASSES_PER_CMD + 1;
+                        break;
+                    }
+                    AdPass pass = c->active;
+                    pass.slice += v;
+                    c->done[c->done_count++] = pass;
+                }
             }
             memset(&c->active, 0, sizeof(c->active));
             break;
@@ -946,16 +915,21 @@ static VKAPI_ATTR void VKAPI_CALL CmdEndRenderPass2KHR(VkCommandBuffer cmd, cons
 { ad_end_rp_common(cmd); dev_of(cmd)->cmd_end_rp2_khr(cmd, se); }
 static void ad_begin_rendering_common(VkCommandBuffer cmd, const VkRenderingInfo *ri)
 {
-    if (!auto_depth || !ri || !ri->pDepthAttachment || !ri->pDepthAttachment->imageView) return;
+    if (!auto_depth || !ri) return;
     pthread_mutex_lock(&ad_lock);
     AdCmd *c = ad_find_or_add_cmd_locked(cmd);
     memset(&c->active, 0, sizeof(c->active));
-    for (int i = 0; i < MAX_AD_VIEWS; i++) {
-        if (ad_views[i].view == ri->pDepthAttachment->imageView) {
+    const VkRenderingAttachmentInfo *a = ri->pDepthAttachment;
+    if (a && a->imageView && (ri->viewMask == 3 || (!ri->viewMask && ri->layerCount == 1))) {
+        VkImageView v = a->resolveMode ? a->resolveImageView : a->imageView;
+        c->active.invalidate = a->loadOp != VK_ATTACHMENT_LOAD_OP_CLEAR ||
+                               (!a->resolveMode && a->storeOp != VK_ATTACHMENT_STORE_OP_STORE);
+        for (int i = 0; v && i < MAX_AD_VIEWS; i++) {
+            if (ad_views[i].view != v) continue;
             c->active.image = ad_views[i].image;
             c->active.slice = ad_views[i].base_layer;
-            c->active.clear_depth = (ri->pDepthAttachment->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR)
-                ? ri->pDepthAttachment->clearValue.depthStencil.depth : 1.0f;
+            c->active.views = ri->viewMask ? 2 : 1;
+            if (!c->active.invalidate) c->active.clear_depth = a->clearValue.depthStencil.depth;
             break;
         }
     }
@@ -978,115 +952,56 @@ static VKAPI_ATTR void VKAPI_CALL CmdDrawIndirect(VkCommandBuffer cmd, VkBuffer 
 static VKAPI_ATTR void VKAPI_CALL CmdDrawIndexedIndirect(VkCommandBuffer cmd, VkBuffer b, VkDeviceSize o, uint32_t dc, uint32_t s)
 { ad_note_draw(cmd); dev_of(cmd)->cmd_draw_indexed_indirect(cmd, b, o, dc, s); }
 
-static void ad_process_submitted_cmds(VkQueue queue, Dev *d, const VkCommandBuffer *cmds, uint32_t count, int pre_submit)
+static void ad_collect_locked(Dev *d, VkCommandBuffer cmd)
 {
-    if (!auto_depth || !d->export_metal || !cmds || !count) return;
-    AdPass collected[16];
-    uint32_t n = 0;
-    pthread_mutex_lock(&ad_lock);
-    for (uint32_t k = 0; k < count && n < 16; k++) {
-        for (int i = 0; i < MAX_AD_CMDS; i++) {
-            if (ad_cmds[i].cmd == cmds[k]) {
-                for (uint32_t p = 0; p < ad_cmds[i].done_count && n < 16; p++)
-                    collected[n++] = ad_cmds[i].done[p];
-                break;
-            }
+    for (int i = 0; i < MAX_AD_CMDS; ++i) {
+        AdCmd *c = &ad_cmds[i];
+        if (c->cmd != cmd) continue;
+        if (c->done_count > MAX_AD_PASSES_PER_CMD || c->done_count > MAX_AD_FRAME - ad_count) {
+            ad_overflow = 1;
+            return;
         }
-    }
-    if (pre_submit) {
-        // If this submit will overwrite the same VkImage currently held in ad_eyes[0],
-        // snapshot ad_eyes[0] into a private 1x Depth32Float texture before overwriting it.
-        int need_snap = -1;
-        id<MTLTexture> snap_src = nil;
-        uint32_t snap_slice = 0;
-        for (uint32_t p = 0; p < n && need_snap < 0; p++) {
-            for (int e = 0; e < 2; e++) {
-                if (ad_eyes[e].valid && ad_eyes[e].src_image == collected[p].image &&
-                    ad_eyes[e].slice == collected[p].slice && ad_eyes[e].mtl) {
-                    need_snap = e;
-                    snap_src = ad_eyes[e].mtl;
-                    snap_slice = ad_eyes[e].slice;
-                    break;
-                }
+        for (unsigned j = 0; j < c->done_count; ++j) {
+            AdPass pass = c->done[j];
+            AdImage *img = ad_find_image_locked(d->device, pass.image);
+            if (!img) continue;
+            if (!pass.invalidate && !img->mtl && pass.draws >= AD_MIN_DRAWS) {
+                VkExportMetalTextureInfoEXT ti = {VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT, NULL,
+                    img->image, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_IMAGE_ASPECT_PLANE_0_BIT};
+                VkExportMetalObjectsInfoEXT oi = {VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT, &ti};
+                d->export_metal(d->device, &oi);
+                img->mtl = ti.mtlTexture;
             }
-        }
-        pthread_mutex_unlock(&ad_lock);
-        if (need_snap >= 0 && snap_src) {
-            if (d->queue_wait_idle) d->queue_wait_idle(queue);
-            id<MTLTexture> snap = ad_snapshot_mtl_depth(snap_src, snap_slice);
-            if (snap) {
-                pthread_mutex_lock(&ad_lock);
-                ad_eyes[need_snap].mtl = snap;
-                ad_eyes[need_snap].src_image = VK_NULL_HANDLE;
-                ad_eyes[need_snap].samples = 1;
-                ad_eyes[need_snap].slice = 0;
-                pthread_mutex_unlock(&ad_lock);
-            }
+            ad_frame[ad_count++] = (AdCandidate){d->device, pass};
         }
         return;
     }
-
-    for (uint32_t p = 0; p < n; p++) {
-        AdImage *img = ad_find_image_locked(VK_NULL_HANDLE, collected[p].image);
-        if (!img) continue;
-        if (!img->mtl) {
-            VkExportMetalTextureInfoEXT ti = {VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT, NULL,
-                img->image, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_IMAGE_ASPECT_DEPTH_BIT};
-            VkExportMetalObjectsInfoEXT oi = {VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT, &ti};
-            d->export_metal(img->device, &oi);
-            if (!ti.mtlTexture) {
-                ti.plane = VK_IMAGE_ASPECT_PLANE_0_BIT;
-                d->export_metal(img->device, &oi);
-            }
-            img->mtl = ti.mtlTexture;
-        }
-        if (!img->mtl) continue;
-        uint32_t slot = (img->layers > 1 && collected[p].slice < 2) ? collected[p].slice : (ad_next_eye++ & 1u);
-        ad_eyes[slot] = (AdCaptured){img->device, img->image, img->mtl, img->width, img->height,
-                                     img->samples ? img->samples : 1, collected[p].slice,
-                                     collected[p].clear_depth, ++ad_seq, 1};
-        if (!ad_logged) {
-            fprintf(stderr, "txr-layer: TXR_VK_AUTO_DEPTH captured %ux%u samples=%u slice=%u clear=%.2f\n",
-                    img->width, img->height, img->samples, collected[p].slice, collected[p].clear_depth);
-            ad_logged = 1;
-        }
-    }
-    pthread_mutex_unlock(&ad_lock);
 }
 
-static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitInfo *submits, VkFence fence)
+static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo *submits, VkFence fence)
 {
     Dev *d = dev_of(queue);
-    if (auto_depth && submits) {
-        for (uint32_t i = 0; i < submitCount; i++)
-            ad_process_submitted_cmds(queue, d, submits[i].pCommandBuffers, submits[i].commandBufferCount, 1);
-    }
-    VkResult r = d->queue_submit(queue, submitCount, submits, fence);
-    if (r == VK_SUCCESS && auto_depth && submits) {
-        for (uint32_t i = 0; i < submitCount; i++)
-            ad_process_submitted_cmds(queue, d, submits[i].pCommandBuffers, submits[i].commandBufferCount, 0);
+    VkResult r = d->queue_submit(queue, count, submits, fence);
+    if (r == VK_SUCCESS && auto_depth && d->export_metal) {
+        pthread_mutex_lock(&ad_lock);
+        for (uint32_t i = 0; i < count; ++i)
+            for (uint32_t j = 0; j < submits[i].commandBufferCount; ++j)
+                ad_collect_locked(d, submits[i].pCommandBuffers[j]);
+        pthread_mutex_unlock(&ad_lock);
     }
     return r;
 }
-static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2Impl(VkQueue queue, uint32_t submitCount, const VkSubmitInfo2 *submits,
+static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2Impl(VkQueue queue, uint32_t count, const VkSubmitInfo2 *submits,
                                                        VkFence fence, PFN_vkQueueSubmit2 next)
 {
     Dev *d = dev_of(queue);
-    VkCommandBuffer tmp[64];
-    if (auto_depth && submits) {
-        for (uint32_t i = 0; i < submitCount; i++) {
-            uint32_t n = submits[i].commandBufferInfoCount < 64 ? submits[i].commandBufferInfoCount : 64;
-            for (uint32_t j = 0; j < n; j++) tmp[j] = submits[i].pCommandBufferInfos[j].commandBuffer;
-            ad_process_submitted_cmds(queue, d, tmp, n, 1);
-        }
-    }
-    VkResult r = next(queue, submitCount, submits, fence);
-    if (r == VK_SUCCESS && auto_depth && submits) {
-        for (uint32_t i = 0; i < submitCount; i++) {
-            uint32_t n = submits[i].commandBufferInfoCount < 64 ? submits[i].commandBufferInfoCount : 64;
-            for (uint32_t j = 0; j < n; j++) tmp[j] = submits[i].pCommandBufferInfos[j].commandBuffer;
-            ad_process_submitted_cmds(queue, d, tmp, n, 0);
-        }
+    VkResult r = next(queue, count, submits, fence);
+    if (r == VK_SUCCESS && auto_depth && d->export_metal) {
+        pthread_mutex_lock(&ad_lock);
+        for (uint32_t i = 0; i < count; ++i)
+            for (uint32_t j = 0; j < submits[i].commandBufferInfoCount; ++j)
+                ad_collect_locked(d, submits[i].pCommandBufferInfos[j].commandBuffer);
+        pthread_mutex_unlock(&ad_lock);
     }
     return r;
 }
@@ -1138,7 +1053,7 @@ EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion(VkN
 {
     const char *test = getenv("TXR_LAYER_SELFTEST"), *quiet = getenv("TXR_LAYER_QUIET");
     const char *ad = getenv("TXR_VK_AUTO_DEPTH");
-    auto_depth = ad && *ad == '1';
+    auto_depth = ad && !strcmp(ad, "1");
     selftest = test && *test == '1';
     const char *debug = getenv("TXR_LAYER_DEBUG");
     verbose = (quiet && *quiet == '1') ? 0 : (debug && *debug == '1') ? 2 : 1;
