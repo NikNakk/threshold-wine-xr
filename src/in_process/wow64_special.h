@@ -259,6 +259,11 @@ static NTSTATUS wow_xrEndFrame(void *args)
                 }
                 image->swapchain = wine_swapchain_from_handle(image->swapchain)->host_swapchain;
             }
+            if (p->viewCount == 2 && !views[i][0].next && !views[i][1].next) {
+                extern int txr_attach_vk_auto_depth(wine_XrSession *, XrCompositionLayerProjection *,
+                                                    XrCompositionLayerProjectionView *, XrCompositionLayerDepthInfoKHR *);
+                txr_attach_vk_auto_depth(wine_session_from_handle(w->session), &proj[i], views[i], depths[i]);
+            }
             proj[i].views = views[i];
             layers[i] = (void *)&proj[i];
         } else { w->result = XR_ERROR_LAYER_INVALID; return 0; }

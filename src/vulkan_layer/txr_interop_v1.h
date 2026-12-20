@@ -51,6 +51,20 @@ typedef void (*txr_interop_v1_unregister_fn)(uint32_t token);
 // deviceUUID, once a VkDevice on it has been created; NULL picks the only one known.
 // Not retained: Metal devices live for the process.
 typedef void *(*txr_interop_v1_metal_device_fn)(const uint8_t *uuid);
+
+// Opt-in Vulkan auto-depth capture (TXR_VK_AUTO_DEPTH=1): returns a retained id<MTLTexture>
+// (single-sample or MSAA) for eye 0/1 captured from the highest-draw-count eye-sized depth
+// render pass. Caller releases mtl_texture via CFRelease. Returns 1 on success, 0 if none.
+typedef struct {
+    void *mtl_texture;
+    uint32_t width;
+    uint32_t height;
+    uint32_t sample_count;
+    uint32_t array_slice;
+    float clear_depth;
+} TxrAutoDepthEye;
+typedef uint32_t (*txr_interop_v1_acquire_auto_depth_fn)(
+    uint32_t eye, uint32_t expected_w, uint32_t expected_h, TxrAutoDepthEye *out);
 #ifdef __cplusplus
 }
 #endif

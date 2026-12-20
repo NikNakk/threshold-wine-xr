@@ -20,7 +20,7 @@
 
 #define EXPORT __attribute__((visibility("default")))
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static int selftest, verbose = 1;
+static int selftest, verbose = 1, auto_depth = 0;
 static uint32_t instances_created;
 
 // --- dispatch tables, keyed by the loader's dispatch pointer -------------------------
@@ -33,6 +33,20 @@ typedef struct {
     void *key; PFN_vkGetDeviceProcAddr gdpa; PFN_vkDestroyDevice destroy;
     PFN_vkCreateImage create_image; PFN_vkDestroyImage destroy_image;
     PFN_vkCreateSemaphore create_sem; PFN_vkDestroySemaphore destroy_sem;
+    PFN_vkCreateImageView create_image_view; PFN_vkDestroyImageView destroy_image_view;
+    PFN_vkCreateRenderPass create_rp; PFN_vkCreateRenderPass2 create_rp2; PFN_vkCreateRenderPass2 create_rp2_khr;
+    PFN_vkDestroyRenderPass destroy_rp;
+    PFN_vkCreateFramebuffer create_fb; PFN_vkDestroyFramebuffer destroy_fb;
+    PFN_vkBeginCommandBuffer begin_cmd; PFN_vkResetCommandBuffer reset_cmd; PFN_vkFreeCommandBuffers free_cmds;
+    PFN_vkCmdBeginRenderPass cmd_begin_rp; PFN_vkCmdBeginRenderPass2 cmd_begin_rp2; PFN_vkCmdBeginRenderPass2 cmd_begin_rp2_khr;
+    PFN_vkCmdEndRenderPass cmd_end_rp; PFN_vkCmdEndRenderPass2 cmd_end_rp2; PFN_vkCmdEndRenderPass2 cmd_end_rp2_khr;
+    PFN_vkCmdBeginRendering cmd_begin_rendering; PFN_vkCmdBeginRendering cmd_begin_rendering_khr;
+    PFN_vkCmdEndRendering cmd_end_rendering; PFN_vkCmdEndRendering cmd_end_rendering_khr;
+    PFN_vkCmdDraw cmd_draw; PFN_vkCmdDrawIndexed cmd_draw_indexed;
+    PFN_vkCmdDrawIndirect cmd_draw_indirect; PFN_vkCmdDrawIndexedIndirect cmd_draw_indexed_indirect;
+    PFN_vkQueueSubmit queue_submit; PFN_vkQueueSubmit2 queue_submit2; PFN_vkQueueSubmit2 queue_submit2_khr;
+    PFN_vkQueueWaitIdle queue_wait_idle;
+    PFN_vkExportMetalObjectsEXT export_metal;
     int metal; id<MTLDevice> mtl;
 } Dev;
 enum { MAX_INSTANCES = 16, MAX_DEVICES = 64, MAX_REGS = 512, MAX_METAL_DEVICES = 8 };
@@ -216,6 +230,23 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice pd, const Vk
     Dev d = {key(*out), gdpa, (PFN_vkDestroyDevice)gdpa(*out, "vkDestroyDevice"),
         (PFN_vkCreateImage)gdpa(*out, "vkCreateImage"), (PFN_vkDestroyImage)gdpa(*out, "vkDestroyImage"),
         (PFN_vkCreateSemaphore)gdpa(*out, "vkCreateSemaphore"), (PFN_vkDestroySemaphore)gdpa(*out, "vkDestroySemaphore"),
+        (PFN_vkCreateImageView)gdpa(*out, "vkCreateImageView"), (PFN_vkDestroyImageView)gdpa(*out, "vkDestroyImageView"),
+        (PFN_vkCreateRenderPass)gdpa(*out, "vkCreateRenderPass"), (PFN_vkCreateRenderPass2)gdpa(*out, "vkCreateRenderPass2"),
+        (PFN_vkCreateRenderPass2)gdpa(*out, "vkCreateRenderPass2KHR"), (PFN_vkDestroyRenderPass)gdpa(*out, "vkDestroyRenderPass"),
+        (PFN_vkCreateFramebuffer)gdpa(*out, "vkCreateFramebuffer"), (PFN_vkDestroyFramebuffer)gdpa(*out, "vkDestroyFramebuffer"),
+        (PFN_vkBeginCommandBuffer)gdpa(*out, "vkBeginCommandBuffer"), (PFN_vkResetCommandBuffer)gdpa(*out, "vkResetCommandBuffer"),
+        (PFN_vkFreeCommandBuffers)gdpa(*out, "vkFreeCommandBuffers"),
+        (PFN_vkCmdBeginRenderPass)gdpa(*out, "vkCmdBeginRenderPass"), (PFN_vkCmdBeginRenderPass2)gdpa(*out, "vkCmdBeginRenderPass2"),
+        (PFN_vkCmdBeginRenderPass2)gdpa(*out, "vkCmdBeginRenderPass2KHR"),
+        (PFN_vkCmdEndRenderPass)gdpa(*out, "vkCmdEndRenderPass"), (PFN_vkCmdEndRenderPass2)gdpa(*out, "vkCmdEndRenderPass2"),
+        (PFN_vkCmdEndRenderPass2)gdpa(*out, "vkCmdEndRenderPass2KHR"),
+        (PFN_vkCmdBeginRendering)gdpa(*out, "vkCmdBeginRendering"), (PFN_vkCmdBeginRendering)gdpa(*out, "vkCmdBeginRenderingKHR"),
+        (PFN_vkCmdEndRendering)gdpa(*out, "vkCmdEndRendering"), (PFN_vkCmdEndRendering)gdpa(*out, "vkCmdEndRenderingKHR"),
+        (PFN_vkCmdDraw)gdpa(*out, "vkCmdDraw"), (PFN_vkCmdDrawIndexed)gdpa(*out, "vkCmdDrawIndexed"),
+        (PFN_vkCmdDrawIndirect)gdpa(*out, "vkCmdDrawIndirect"), (PFN_vkCmdDrawIndexedIndirect)gdpa(*out, "vkCmdDrawIndexedIndirect"),
+        (PFN_vkQueueSubmit)gdpa(*out, "vkQueueSubmit"), (PFN_vkQueueSubmit2)gdpa(*out, "vkQueueSubmit2"),
+        (PFN_vkQueueSubmit2)gdpa(*out, "vkQueueSubmit2KHR"), (PFN_vkQueueWaitIdle)gdpa(*out, "vkQueueWaitIdle"),
+        has ? (PFN_vkExportMetalObjectsEXT)gdpa(*out, "vkExportMetalObjectsEXT") : NULL,
         has, nil};
     VkPhysicalDeviceIDProperties id = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
     VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &id};
@@ -246,6 +277,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice pd, const Vk
                 has ? "enabled" : "unavailable", d.mtl ? (unsigned long long)d.mtl.registryID : 0ull);
     return r;
 }
+static void ad_untrack_device(VkDevice dev);
 static VKAPI_ATTR void VKAPI_CALL DestroyDevice(VkDevice device, const VkAllocationCallbacks *a)
 {
     if (!device) return;
@@ -256,10 +288,148 @@ static VKAPI_ATTR void VKAPI_CALL DestroyDevice(VkDevice device, const VkAllocat
     for (int i = 0; i < MAX_REGS; i++)
         if (regs[i].device == device) regs[i] = (Reg){0};
     pthread_mutex_unlock(&lock);
+    if (auto_depth) ad_untrack_device(device);
     destroy(device, a);
 }
 
 // --- images ----------------------------------------------------------------------------------
+static int is_depth_vk_format(VkFormat f)
+{
+    return f == VK_FORMAT_D32_SFLOAT || f == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+           f == VK_FORMAT_D24_UNORM_S8_UINT || f == VK_FORMAT_X8_D24_UNORM_PACK32 ||
+           f == VK_FORMAT_D16_UNORM || f == VK_FORMAT_D16_UNORM_S8_UINT;
+}
+
+// --- opt-in Vulkan auto-depth capture (TXR_VK_AUTO_DEPTH=1) -----------------------------
+enum {
+    MAX_AD_IMAGES = 128, MAX_AD_VIEWS = 256, MAX_AD_RPS = 256, MAX_AD_FBS = 256,
+    MAX_AD_CMDS = 256, MAX_AD_PASSES_PER_CMD = 4, AD_MIN_DRAWS = 16
+};
+typedef struct {
+    VkDevice device; VkImage image; VkFormat format;
+    uint32_t width, height, samples, layers;
+    id<MTLTexture> mtl;
+} AdImage;
+typedef struct { VkDevice device; VkImageView view; VkImage image; uint32_t base_layer; } AdView;
+typedef struct { VkDevice device; VkRenderPass rp; int depth_att; int depth_clears; } AdRp;
+typedef struct { VkDevice device; VkFramebuffer fb; VkImage depth_image; uint32_t array_slice; } AdFb;
+typedef struct { VkImage image; uint32_t slice; float clear_depth; uint32_t draws; } AdPass;
+typedef struct {
+    VkCommandBuffer cmd;
+    AdPass active;
+    AdPass done[MAX_AD_PASSES_PER_CMD];
+    uint32_t done_count;
+} AdCmd;
+typedef struct {
+    VkDevice device;
+    VkImage src_image;
+    id<MTLTexture> mtl;
+    uint32_t width, height, samples, slice;
+    float clear_depth;
+    uint64_t seq;
+    int valid;
+} AdCaptured;
+
+static pthread_mutex_t ad_lock = PTHREAD_MUTEX_INITIALIZER;
+static AdImage ad_images[MAX_AD_IMAGES];
+static AdView ad_views[MAX_AD_VIEWS];
+static AdRp ad_rps[MAX_AD_RPS];
+static AdFb ad_fbs[MAX_AD_FBS];
+static AdCmd ad_cmds[MAX_AD_CMDS];
+static AdCaptured ad_eyes[2];
+static uint32_t ad_next_eye = 0;
+static uint64_t ad_seq = 0;
+static int ad_logged = 0;
+
+static AdImage *ad_find_image_locked(VkDevice dev, VkImage img)
+{
+    for (int i = 0; i < MAX_AD_IMAGES; i++)
+        if (ad_images[i].image == img && (!dev || ad_images[i].device == dev)) return &ad_images[i];
+    return NULL;
+}
+static AdCmd *ad_find_or_add_cmd_locked(VkCommandBuffer cmd)
+{
+    AdCmd *empty = NULL;
+    for (int i = 0; i < MAX_AD_CMDS; i++) {
+        if (ad_cmds[i].cmd == cmd) return &ad_cmds[i];
+        if (!ad_cmds[i].cmd && !empty) empty = &ad_cmds[i];
+    }
+    if (empty) { memset(empty, 0, sizeof(*empty)); empty->cmd = cmd; return empty; }
+    memset(&ad_cmds[0], 0, sizeof(ad_cmds[0]));
+    ad_cmds[0].cmd = cmd;
+    return &ad_cmds[0];
+}
+static void ad_track_image(VkDevice dev, VkImage img, const VkImageCreateInfo *ci)
+{
+    pthread_mutex_lock(&ad_lock);
+    for (int i = 0; i < MAX_AD_IMAGES; i++) {
+        if (!ad_images[i].image) {
+            ad_images[i] = (AdImage){dev, img, ci->format, ci->extent.width, ci->extent.height,
+                                     (uint32_t)ci->samples, ci->arrayLayers, nil};
+            break;
+        }
+    }
+    pthread_mutex_unlock(&ad_lock);
+}
+static void ad_untrack_image(VkDevice dev, VkImage img)
+{
+    pthread_mutex_lock(&ad_lock);
+    for (int i = 0; i < MAX_AD_IMAGES; i++)
+        if (ad_images[i].device == dev && ad_images[i].image == img) {
+            ad_images[i].mtl = nil;
+            ad_images[i] = (AdImage){0};
+        }
+    for (int e = 0; e < 2; e++)
+        if (ad_eyes[e].device == dev && ad_eyes[e].src_image == img) {
+            ad_eyes[e].mtl = nil;
+            ad_eyes[e].valid = 0;
+        }
+    pthread_mutex_unlock(&ad_lock);
+}
+static void ad_untrack_device(VkDevice dev)
+{
+    pthread_mutex_lock(&ad_lock);
+    for (int i = 0; i < MAX_AD_IMAGES; i++) if (ad_images[i].device == dev) { ad_images[i].mtl = nil; ad_images[i] = (AdImage){0}; }
+    for (int i = 0; i < MAX_AD_VIEWS; i++) if (ad_views[i].device == dev) ad_views[i] = (AdView){0};
+    for (int i = 0; i < MAX_AD_RPS; i++) if (ad_rps[i].device == dev) ad_rps[i] = (AdRp){0};
+    for (int i = 0; i < MAX_AD_FBS; i++) if (ad_fbs[i].device == dev) ad_fbs[i] = (AdFb){0};
+    for (int e = 0; e < 2; e++) if (ad_eyes[e].device == dev) { ad_eyes[e].mtl = nil; ad_eyes[e].valid = 0; }
+    pthread_mutex_unlock(&ad_lock);
+}
+
+EXPORT uint32_t txr_interop_v1_acquire_auto_depth(
+    uint32_t eye, uint32_t expected_w, uint32_t expected_h, TxrAutoDepthEye *out)
+{
+    if (!auto_depth || !out) return 0;
+    memset(out, 0, sizeof(*out));
+    pthread_mutex_lock(&ad_lock);
+    uint32_t order[2] = {eye & 1u, (eye ^ 1u) & 1u};
+    for (int k = 0; k < 2; k++) {
+        AdCaptured *c = &ad_eyes[order[k]];
+        if (!c->valid || !c->mtl) continue;
+        if (expected_w && expected_h) {
+            int dw = (int)c->width - (int)expected_w;
+            int dh = (int)c->height - (int)expected_h;
+            // Accept exact eye size or side-by-side stereo width (2x).
+            int exact = (dw >= -4 && dw <= 4 && dh >= -4 && dh <= 4);
+            int sbs = ((int)c->width >= (int)expected_w * 2 - 4 &&
+                       (int)c->width <= (int)expected_w * 2 + 4 && dh >= -4 && dh <= 4);
+            if (!exact && !sbs) continue;
+        }
+        out->mtl_texture = (__bridge_retained void *)c->mtl;
+        out->width = c->width;
+        out->height = c->height;
+        out->sample_count = c->samples;
+        out->array_slice = c->slice;
+        out->clear_depth = c->clear_depth;
+        c->valid = 0;
+        pthread_mutex_unlock(&ad_lock);
+        return 1;
+    }
+    pthread_mutex_unlock(&ad_lock);
+    return 0;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice device, const VkImageCreateInfo *ci,
                                                   const VkAllocationCallbacks *a, VkImage *out)
 {
@@ -269,8 +439,24 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice device, const VkImage
     for (VkBaseOutStructure *prev = NULL, *s = (VkBaseOutStructure *)ci->pNext; s; prev = s, s = s->pNext)
         if (s->sType == VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO) { list = (VkImageFormatListCreateInfo *)s; before = prev; }
     if (!list || list->viewFormatCount < 2 ||
-        (uint32_t)list->pViewFormats[list->viewFormatCount - 2] != TXR_INTEROP_V1_IMAGE_MARKER)
+        (uint32_t)list->pViewFormats[list->viewFormatCount - 2] != TXR_INTEROP_V1_IMAGE_MARKER) {
+        if (auto_depth && d->metal && is_depth_vk_format(ci->format) &&
+            ci->extent.width >= 512 && ci->extent.height >= 512) {
+            VkImageCreateInfo copy = *ci;
+            copy.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+            VkExportMetalObjectCreateInfoEXT exp = {
+                VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECT_CREATE_INFO_EXT, copy.pNext,
+                VK_EXPORT_METAL_OBJECT_TYPE_METAL_TEXTURE_BIT_EXT
+            };
+            copy.pNext = &exp;
+            VkResult r = d->create_image(device, &copy, a, out);
+            if (r == VK_SUCCESS) {
+                ad_track_image(device, *out, &copy);
+                return r;
+            }
+        }
         return d->create_image(device, ci, a, out);
+    }
 
     uint32_t token = (uint32_t)list->pViewFormats[list->viewFormatCount - 1];
     if (selftest) {
@@ -339,6 +525,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice device, const VkImage
 }
 static VKAPI_ATTR void VKAPI_CALL DestroyImage(VkDevice device, VkImage image, const VkAllocationCallbacks *a)
 {
+    if (auto_depth && image) ad_untrack_image(device, image);
     Dev *d = dev_of(device);
     d->destroy_image(device, image, a);
     uint32_t token = 0;
@@ -450,12 +637,481 @@ static VKAPI_ATTR VkResult VKAPI_CALL SetPrivateDataEXT(VkDevice device, VkObjec
                                                         VkPrivateDataSlot slot, uint64_t data)
 { return set_private(device, type, handle, slot, data, "vkSetPrivateDataEXT"); }
 
+// --- auto-depth Vulkan command/renderpass/submit hooks ------------------------------------
+static id<MTLTexture> ad_snapshot_mtl_depth(id<MTLTexture> src, uint32_t slice)
+{
+    if (!src || !src.device) return nil;
+    static id<MTLCommandQueue> s_q = nil;
+    static id<MTLRenderPipelineState> s_pso_1x = nil, s_pso_ms = nil;
+    static id<MTLDepthStencilState> s_dss = nil;
+    static pthread_mutex_t s_mtl_lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&s_mtl_lock);
+    if (!s_q) {
+        s_q = [src.device newCommandQueue];
+        NSString *msl =
+            @"#include <metal_stdlib>\n"
+             "using namespace metal;\n"
+             "struct VOut { float4 pos [[position]]; float2 uv; };\n"
+             "vertex VOut v_fs(uint id [[vertex_id]]) {\n"
+             "  VOut o; float2 p = float2((id==1)?3.0:-1.0, (id==2)?3.0:-1.0);\n"
+             "  o.pos = float4(p, 0.0, 1.0); o.uv = p * 0.5 + 0.5; o.uv.y = 1.0 - o.uv.y; return o;\n"
+             "}\n"
+             "struct DOut { float d [[depth(any)]]; };\n"
+             "fragment DOut f_1x(VOut in [[stage_in]], texture2d<float> t [[texture(0)]]) {\n"
+             "  uint2 c = uint2(clamp(in.pos.xy, float2(0.0), float2(t.get_width()-1, t.get_height()-1)));\n"
+             "  DOut o; o.d = t.read(c).x; return o;\n"
+             "}\n"
+             "fragment DOut f_ms(VOut in [[stage_in]], texture2d_ms<float> t [[texture(0)]]) {\n"
+             "  uint2 c = uint2(clamp(in.pos.xy, float2(0.0), float2(t.get_width()-1, t.get_height()-1)));\n"
+             "  DOut o; o.d = t.read(c, 0).x; return o;\n"
+             "}\n";
+        NSError *err = nil;
+        id<MTLLibrary> lib = [src.device newLibraryWithSource:msl options:nil error:&err];
+        if (lib) {
+            MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+            pd.vertexFunction = [lib newFunctionWithName:@"v_fs"];
+            pd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            pd.fragmentFunction = [lib newFunctionWithName:@"f_1x"];
+            s_pso_1x = [src.device newRenderPipelineStateWithDescriptor:pd error:&err];
+            pd.fragmentFunction = [lib newFunctionWithName:@"f_ms"];
+            s_pso_ms = [src.device newRenderPipelineStateWithDescriptor:pd error:&err];
+            MTLDepthStencilDescriptor *dd = [MTLDepthStencilDescriptor new];
+            dd.depthCompareFunction = MTLCompareFunctionAlways;
+            dd.depthWriteEnabled = YES;
+            s_dss = [src.device newDepthStencilStateWithDescriptor:dd];
+        }
+    }
+    id<MTLCommandQueue> q = s_q;
+    id<MTLRenderPipelineState> pso = (src.sampleCount > 1) ? s_pso_ms : s_pso_1x;
+    id<MTLDepthStencilState> dss = s_dss;
+    pthread_mutex_unlock(&s_mtl_lock);
+    if (!q || !pso || !dss) return nil;
+
+    id<MTLTexture> view = src;
+    if (src.textureType == MTLTextureType2DArray && slice < src.arrayLength) {
+        view = [src newTextureViewWithPixelFormat:src.pixelFormat
+                                      textureType:MTLTextureType2D
+                                           levels:NSMakeRange(0, 1)
+                                           slices:NSMakeRange(slice, 1)];
+    }
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                                                  width:src.width
+                                                                                 height:src.height
+                                                                              mipmapped:NO];
+    td.storageMode = MTLStorageModePrivate;
+    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    id<MTLTexture> dst = [src.device newTextureWithDescriptor:td];
+    if (!dst) return nil;
+
+    id<MTLCommandBuffer> cb = [q commandBuffer];
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.depthAttachment.texture = dst;
+    rp.depthAttachment.loadAction = MTLLoadActionDontCare;
+    rp.depthAttachment.storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+    [enc setRenderPipelineState:pso];
+    [enc setDepthStencilState:dss];
+    [enc setFragmentTexture:view atIndex:0];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [enc endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    return dst;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL CreateImageView(VkDevice device, const VkImageViewCreateInfo *ci,
+                                                      const VkAllocationCallbacks *a, VkImageView *out)
+{
+    Dev *d = dev_of(device);
+    VkResult r = d->create_image_view(device, ci, a, out);
+    if (r == VK_SUCCESS && auto_depth) {
+        pthread_mutex_lock(&ad_lock);
+        if (ad_find_image_locked(device, ci->image)) {
+            for (int i = 0; i < MAX_AD_VIEWS; i++) {
+                if (!ad_views[i].view) {
+                    ad_views[i] = (AdView){device, *out, ci->image, ci->subresourceRange.baseArrayLayer};
+                    break;
+                }
+            }
+        }
+        pthread_mutex_unlock(&ad_lock);
+    }
+    return r;
+}
+static VKAPI_ATTR void VKAPI_CALL DestroyImageView(VkDevice device, VkImageView view, const VkAllocationCallbacks *a)
+{
+    if (auto_depth && view) {
+        pthread_mutex_lock(&ad_lock);
+        for (int i = 0; i < MAX_AD_VIEWS; i++)
+            if (ad_views[i].device == device && ad_views[i].view == view) ad_views[i] = (AdView){0};
+        pthread_mutex_unlock(&ad_lock);
+    }
+    dev_of(device)->destroy_image_view(device, view, a);
+}
+static void ad_record_rp(VkDevice device, VkRenderPass rp, int depth_att, int depth_clears)
+{
+    if (depth_att < 0) return;
+    pthread_mutex_lock(&ad_lock);
+    for (int i = 0; i < MAX_AD_RPS; i++) {
+        if (!ad_rps[i].rp) { ad_rps[i] = (AdRp){device, rp, depth_att, depth_clears}; break; }
+    }
+    pthread_mutex_unlock(&ad_lock);
+}
+static VKAPI_ATTR VkResult VKAPI_CALL CreateRenderPass(VkDevice device, const VkRenderPassCreateInfo *ci,
+                                                       const VkAllocationCallbacks *a, VkRenderPass *out)
+{
+    Dev *d = dev_of(device);
+    VkResult r = d->create_rp(device, ci, a, out);
+    if (r == VK_SUCCESS && auto_depth) {
+        int att = -1, clears = 0;
+        for (uint32_t i = 0; i < ci->attachmentCount; i++) {
+            if (is_depth_vk_format(ci->pAttachments[i].format)) {
+                att = (int)i;
+                clears = (ci->pAttachments[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR);
+                break;
+            }
+        }
+        ad_record_rp(device, *out, att, clears);
+    }
+    return r;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL CreateRenderPass2Impl(VkDevice device, const VkRenderPassCreateInfo2 *ci,
+                                                            const VkAllocationCallbacks *a, VkRenderPass *out,
+                                                            PFN_vkCreateRenderPass2 next)
+{
+    VkResult r = next(device, ci, a, out);
+    if (r == VK_SUCCESS && auto_depth) {
+        int att = -1, clears = 0;
+        for (uint32_t i = 0; i < ci->attachmentCount; i++) {
+            if (is_depth_vk_format(ci->pAttachments[i].format)) {
+                att = (int)i;
+                clears = (ci->pAttachments[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR);
+                break;
+            }
+        }
+        ad_record_rp(device, *out, att, clears);
+    }
+    return r;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL CreateRenderPass2(VkDevice device, const VkRenderPassCreateInfo2 *ci,
+                                                        const VkAllocationCallbacks *a, VkRenderPass *out)
+{ return CreateRenderPass2Impl(device, ci, a, out, dev_of(device)->create_rp2); }
+static VKAPI_ATTR VkResult VKAPI_CALL CreateRenderPass2KHR(VkDevice device, const VkRenderPassCreateInfo2 *ci,
+                                                           const VkAllocationCallbacks *a, VkRenderPass *out)
+{ return CreateRenderPass2Impl(device, ci, a, out, dev_of(device)->create_rp2_khr); }
+static VKAPI_ATTR void VKAPI_CALL DestroyRenderPass(VkDevice device, VkRenderPass rp, const VkAllocationCallbacks *a)
+{
+    if (auto_depth && rp) {
+        pthread_mutex_lock(&ad_lock);
+        for (int i = 0; i < MAX_AD_RPS; i++)
+            if (ad_rps[i].device == device && ad_rps[i].rp == rp) ad_rps[i] = (AdRp){0};
+        pthread_mutex_unlock(&ad_lock);
+    }
+    dev_of(device)->destroy_rp(device, rp, a);
+}
+static VKAPI_ATTR VkResult VKAPI_CALL CreateFramebuffer(VkDevice device, const VkFramebufferCreateInfo *ci,
+                                                        const VkAllocationCallbacks *a, VkFramebuffer *out)
+{
+    Dev *d = dev_of(device);
+    VkResult r = d->create_fb(device, ci, a, out);
+    if (r == VK_SUCCESS && auto_depth && ci->pAttachments) {
+        pthread_mutex_lock(&ad_lock);
+        int depth_att = -1;
+        for (int i = 0; i < MAX_AD_RPS; i++)
+            if (ad_rps[i].device == device && ad_rps[i].rp == ci->renderPass) { depth_att = ad_rps[i].depth_att; break; }
+        if (depth_att >= 0 && (uint32_t)depth_att < ci->attachmentCount) {
+            VkImageView v = ci->pAttachments[depth_att];
+            for (int i = 0; i < MAX_AD_VIEWS; i++) {
+                if (ad_views[i].device == device && ad_views[i].view == v) {
+                    for (int j = 0; j < MAX_AD_FBS; j++) {
+                        if (!ad_fbs[j].fb) {
+                            ad_fbs[j] = (AdFb){device, *out, ad_views[i].image, ad_views[i].base_layer};
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        pthread_mutex_unlock(&ad_lock);
+    }
+    return r;
+}
+static VKAPI_ATTR void VKAPI_CALL DestroyFramebuffer(VkDevice device, VkFramebuffer fb, const VkAllocationCallbacks *a)
+{
+    if (auto_depth && fb) {
+        pthread_mutex_lock(&ad_lock);
+        for (int i = 0; i < MAX_AD_FBS; i++)
+            if (ad_fbs[i].device == device && ad_fbs[i].fb == fb) ad_fbs[i] = (AdFb){0};
+        pthread_mutex_unlock(&ad_lock);
+    }
+    dev_of(device)->destroy_fb(device, fb, a);
+}
+static VKAPI_ATTR VkResult VKAPI_CALL BeginCommandBuffer(VkCommandBuffer cmd, const VkCommandBufferBeginInfo *info)
+{
+    if (auto_depth) {
+        pthread_mutex_lock(&ad_lock);
+        AdCmd *c = ad_find_or_add_cmd_locked(cmd);
+        memset(&c->active, 0, sizeof(c->active));
+        c->done_count = 0;
+        pthread_mutex_unlock(&ad_lock);
+    }
+    return dev_of(cmd)->begin_cmd(cmd, info);
+}
+static VKAPI_ATTR VkResult VKAPI_CALL ResetCommandBuffer(VkCommandBuffer cmd, VkCommandBufferResetFlags flags)
+{
+    if (auto_depth) {
+        pthread_mutex_lock(&ad_lock);
+        for (int i = 0; i < MAX_AD_CMDS; i++)
+            if (ad_cmds[i].cmd == cmd) { memset(&ad_cmds[i].active, 0, sizeof(ad_cmds[i].active)); ad_cmds[i].done_count = 0; break; }
+        pthread_mutex_unlock(&ad_lock);
+    }
+    return dev_of(cmd)->reset_cmd(cmd, flags);
+}
+static VKAPI_ATTR void VKAPI_CALL FreeCommandBuffers(VkDevice device, VkCommandPool pool, uint32_t count, const VkCommandBuffer *cmds)
+{
+    if (auto_depth && cmds) {
+        pthread_mutex_lock(&ad_lock);
+        for (uint32_t k = 0; k < count; k++)
+            for (int i = 0; i < MAX_AD_CMDS; i++)
+                if (ad_cmds[i].cmd == cmds[k]) ad_cmds[i] = (AdCmd){0};
+        pthread_mutex_unlock(&ad_lock);
+    }
+    dev_of(device)->free_cmds(device, pool, count, cmds);
+}
+static void ad_begin_rp_common(VkCommandBuffer cmd, const VkRenderPassBeginInfo *bi)
+{
+    if (!auto_depth || !bi) return;
+    pthread_mutex_lock(&ad_lock);
+    AdCmd *c = ad_find_or_add_cmd_locked(cmd);
+    memset(&c->active, 0, sizeof(c->active));
+    for (int i = 0; i < MAX_AD_FBS; i++) {
+        if (ad_fbs[i].fb == bi->framebuffer) {
+            c->active.image = ad_fbs[i].depth_image;
+            c->active.slice = ad_fbs[i].array_slice;
+            c->active.clear_depth = 1.0f;
+            for (int j = 0; j < MAX_AD_RPS; j++) {
+                if (ad_rps[j].rp == bi->renderPass) {
+                    if (ad_rps[j].depth_clears && bi->pClearValues &&
+                        (uint32_t)ad_rps[j].depth_att < bi->clearValueCount) {
+                        c->active.clear_depth = bi->pClearValues[ad_rps[j].depth_att].depthStencil.depth;
+                    }
+                    break;
+                }
+            }
+            break;
+        }
+    }
+    pthread_mutex_unlock(&ad_lock);
+}
+static void ad_end_rp_common(VkCommandBuffer cmd)
+{
+    if (!auto_depth) return;
+    pthread_mutex_lock(&ad_lock);
+    for (int i = 0; i < MAX_AD_CMDS; i++) {
+        if (ad_cmds[i].cmd == cmd) {
+            AdCmd *c = &ad_cmds[i];
+            if (c->active.image && c->active.draws >= AD_MIN_DRAWS && c->done_count < MAX_AD_PASSES_PER_CMD) {
+                c->done[c->done_count++] = c->active;
+            }
+            memset(&c->active, 0, sizeof(c->active));
+            break;
+        }
+    }
+    pthread_mutex_unlock(&ad_lock);
+}
+static void ad_note_draw(VkCommandBuffer cmd)
+{
+    if (!auto_depth) return;
+    pthread_mutex_lock(&ad_lock);
+    for (int i = 0; i < MAX_AD_CMDS; i++) {
+        if (ad_cmds[i].cmd == cmd) {
+            if (ad_cmds[i].active.image) ad_cmds[i].active.draws++;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&ad_lock);
+}
+static VKAPI_ATTR void VKAPI_CALL CmdBeginRenderPass(VkCommandBuffer cmd, const VkRenderPassBeginInfo *bi, VkSubpassContents contents)
+{ ad_begin_rp_common(cmd, bi); dev_of(cmd)->cmd_begin_rp(cmd, bi, contents); }
+static VKAPI_ATTR void VKAPI_CALL CmdBeginRenderPass2(VkCommandBuffer cmd, const VkRenderPassBeginInfo *bi, const VkSubpassBeginInfo *sb)
+{ ad_begin_rp_common(cmd, bi); dev_of(cmd)->cmd_begin_rp2(cmd, bi, sb); }
+static VKAPI_ATTR void VKAPI_CALL CmdBeginRenderPass2KHR(VkCommandBuffer cmd, const VkRenderPassBeginInfo *bi, const VkSubpassBeginInfo *sb)
+{ ad_begin_rp_common(cmd, bi); dev_of(cmd)->cmd_begin_rp2_khr(cmd, bi, sb); }
+static VKAPI_ATTR void VKAPI_CALL CmdEndRenderPass(VkCommandBuffer cmd)
+{ ad_end_rp_common(cmd); dev_of(cmd)->cmd_end_rp(cmd); }
+static VKAPI_ATTR void VKAPI_CALL CmdEndRenderPass2(VkCommandBuffer cmd, const VkSubpassEndInfo *se)
+{ ad_end_rp_common(cmd); dev_of(cmd)->cmd_end_rp2(cmd, se); }
+static VKAPI_ATTR void VKAPI_CALL CmdEndRenderPass2KHR(VkCommandBuffer cmd, const VkSubpassEndInfo *se)
+{ ad_end_rp_common(cmd); dev_of(cmd)->cmd_end_rp2_khr(cmd, se); }
+static void ad_begin_rendering_common(VkCommandBuffer cmd, const VkRenderingInfo *ri)
+{
+    if (!auto_depth || !ri || !ri->pDepthAttachment || !ri->pDepthAttachment->imageView) return;
+    pthread_mutex_lock(&ad_lock);
+    AdCmd *c = ad_find_or_add_cmd_locked(cmd);
+    memset(&c->active, 0, sizeof(c->active));
+    for (int i = 0; i < MAX_AD_VIEWS; i++) {
+        if (ad_views[i].view == ri->pDepthAttachment->imageView) {
+            c->active.image = ad_views[i].image;
+            c->active.slice = ad_views[i].base_layer;
+            c->active.clear_depth = (ri->pDepthAttachment->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR)
+                ? ri->pDepthAttachment->clearValue.depthStencil.depth : 1.0f;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&ad_lock);
+}
+static VKAPI_ATTR void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cmd, const VkRenderingInfo *ri)
+{ ad_begin_rendering_common(cmd, ri); dev_of(cmd)->cmd_begin_rendering(cmd, ri); }
+static VKAPI_ATTR void VKAPI_CALL CmdBeginRenderingKHR(VkCommandBuffer cmd, const VkRenderingInfo *ri)
+{ ad_begin_rendering_common(cmd, ri); dev_of(cmd)->cmd_begin_rendering_khr(cmd, ri); }
+static VKAPI_ATTR void VKAPI_CALL CmdEndRendering(VkCommandBuffer cmd)
+{ ad_end_rp_common(cmd); dev_of(cmd)->cmd_end_rendering(cmd); }
+static VKAPI_ATTR void VKAPI_CALL CmdEndRenderingKHR(VkCommandBuffer cmd)
+{ ad_end_rp_common(cmd); dev_of(cmd)->cmd_end_rendering_khr(cmd); }
+static VKAPI_ATTR void VKAPI_CALL CmdDraw(VkCommandBuffer cmd, uint32_t vc, uint32_t ic, uint32_t fv, uint32_t fi)
+{ ad_note_draw(cmd); dev_of(cmd)->cmd_draw(cmd, vc, ic, fv, fi); }
+static VKAPI_ATTR void VKAPI_CALL CmdDrawIndexed(VkCommandBuffer cmd, uint32_t ic, uint32_t inst, uint32_t fi, int32_t vo, uint32_t finst)
+{ ad_note_draw(cmd); dev_of(cmd)->cmd_draw_indexed(cmd, ic, inst, fi, vo, finst); }
+static VKAPI_ATTR void VKAPI_CALL CmdDrawIndirect(VkCommandBuffer cmd, VkBuffer b, VkDeviceSize o, uint32_t dc, uint32_t s)
+{ ad_note_draw(cmd); dev_of(cmd)->cmd_draw_indirect(cmd, b, o, dc, s); }
+static VKAPI_ATTR void VKAPI_CALL CmdDrawIndexedIndirect(VkCommandBuffer cmd, VkBuffer b, VkDeviceSize o, uint32_t dc, uint32_t s)
+{ ad_note_draw(cmd); dev_of(cmd)->cmd_draw_indexed_indirect(cmd, b, o, dc, s); }
+
+static void ad_process_submitted_cmds(VkQueue queue, Dev *d, const VkCommandBuffer *cmds, uint32_t count, int pre_submit)
+{
+    if (!auto_depth || !d->export_metal || !cmds || !count) return;
+    AdPass collected[16];
+    uint32_t n = 0;
+    pthread_mutex_lock(&ad_lock);
+    for (uint32_t k = 0; k < count && n < 16; k++) {
+        for (int i = 0; i < MAX_AD_CMDS; i++) {
+            if (ad_cmds[i].cmd == cmds[k]) {
+                for (uint32_t p = 0; p < ad_cmds[i].done_count && n < 16; p++)
+                    collected[n++] = ad_cmds[i].done[p];
+                break;
+            }
+        }
+    }
+    if (pre_submit) {
+        // If this submit will overwrite the same VkImage currently held in ad_eyes[0],
+        // snapshot ad_eyes[0] into a private 1x Depth32Float texture before overwriting it.
+        int need_snap = -1;
+        id<MTLTexture> snap_src = nil;
+        uint32_t snap_slice = 0;
+        for (uint32_t p = 0; p < n && need_snap < 0; p++) {
+            for (int e = 0; e < 2; e++) {
+                if (ad_eyes[e].valid && ad_eyes[e].src_image == collected[p].image &&
+                    ad_eyes[e].slice == collected[p].slice && ad_eyes[e].mtl) {
+                    need_snap = e;
+                    snap_src = ad_eyes[e].mtl;
+                    snap_slice = ad_eyes[e].slice;
+                    break;
+                }
+            }
+        }
+        pthread_mutex_unlock(&ad_lock);
+        if (need_snap >= 0 && snap_src) {
+            if (d->queue_wait_idle) d->queue_wait_idle(queue);
+            id<MTLTexture> snap = ad_snapshot_mtl_depth(snap_src, snap_slice);
+            if (snap) {
+                pthread_mutex_lock(&ad_lock);
+                ad_eyes[need_snap].mtl = snap;
+                ad_eyes[need_snap].src_image = VK_NULL_HANDLE;
+                ad_eyes[need_snap].samples = 1;
+                ad_eyes[need_snap].slice = 0;
+                pthread_mutex_unlock(&ad_lock);
+            }
+        }
+        return;
+    }
+
+    for (uint32_t p = 0; p < n; p++) {
+        AdImage *img = ad_find_image_locked(VK_NULL_HANDLE, collected[p].image);
+        if (!img) continue;
+        if (!img->mtl) {
+            VkExportMetalTextureInfoEXT ti = {VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT, NULL,
+                img->image, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_IMAGE_ASPECT_DEPTH_BIT};
+            VkExportMetalObjectsInfoEXT oi = {VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT, &ti};
+            d->export_metal(img->device, &oi);
+            if (!ti.mtlTexture) {
+                ti.plane = VK_IMAGE_ASPECT_PLANE_0_BIT;
+                d->export_metal(img->device, &oi);
+            }
+            img->mtl = ti.mtlTexture;
+        }
+        if (!img->mtl) continue;
+        uint32_t slot = (img->layers > 1 && collected[p].slice < 2) ? collected[p].slice : (ad_next_eye++ & 1u);
+        ad_eyes[slot] = (AdCaptured){img->device, img->image, img->mtl, img->width, img->height,
+                                     img->samples ? img->samples : 1, collected[p].slice,
+                                     collected[p].clear_depth, ++ad_seq, 1};
+        if (!ad_logged) {
+            fprintf(stderr, "txr-layer: TXR_VK_AUTO_DEPTH captured %ux%u samples=%u slice=%u clear=%.2f\n",
+                    img->width, img->height, img->samples, collected[p].slice, collected[p].clear_depth);
+            ad_logged = 1;
+        }
+    }
+    pthread_mutex_unlock(&ad_lock);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitInfo *submits, VkFence fence)
+{
+    Dev *d = dev_of(queue);
+    if (auto_depth && submits) {
+        for (uint32_t i = 0; i < submitCount; i++)
+            ad_process_submitted_cmds(queue, d, submits[i].pCommandBuffers, submits[i].commandBufferCount, 1);
+    }
+    VkResult r = d->queue_submit(queue, submitCount, submits, fence);
+    if (r == VK_SUCCESS && auto_depth && submits) {
+        for (uint32_t i = 0; i < submitCount; i++)
+            ad_process_submitted_cmds(queue, d, submits[i].pCommandBuffers, submits[i].commandBufferCount, 0);
+    }
+    return r;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2Impl(VkQueue queue, uint32_t submitCount, const VkSubmitInfo2 *submits,
+                                                       VkFence fence, PFN_vkQueueSubmit2 next)
+{
+    Dev *d = dev_of(queue);
+    VkCommandBuffer tmp[64];
+    if (auto_depth && submits) {
+        for (uint32_t i = 0; i < submitCount; i++) {
+            uint32_t n = submits[i].commandBufferInfoCount < 64 ? submits[i].commandBufferInfoCount : 64;
+            for (uint32_t j = 0; j < n; j++) tmp[j] = submits[i].pCommandBufferInfos[j].commandBuffer;
+            ad_process_submitted_cmds(queue, d, tmp, n, 1);
+        }
+    }
+    VkResult r = next(queue, submitCount, submits, fence);
+    if (r == VK_SUCCESS && auto_depth && submits) {
+        for (uint32_t i = 0; i < submitCount; i++) {
+            uint32_t n = submits[i].commandBufferInfoCount < 64 ? submits[i].commandBufferInfoCount : 64;
+            for (uint32_t j = 0; j < n; j++) tmp[j] = submits[i].pCommandBufferInfos[j].commandBuffer;
+            ad_process_submitted_cmds(queue, d, tmp, n, 0);
+        }
+    }
+    return r;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue q, uint32_t c, const VkSubmitInfo2 *s, VkFence f)
+{ return QueueSubmit2Impl(q, c, s, f, dev_of(q)->queue_submit2); }
+static VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2KHR(VkQueue q, uint32_t c, const VkSubmitInfo2 *s, VkFence f)
+{ return QueueSubmit2Impl(q, c, s, f, dev_of(q)->queue_submit2_khr); }
+
 // --- proc addresses ------------------------------------------------------------------------------
 static PFN_vkVoidFunction device_intercept(const char *n)
 {
 #define I(f) if (!strcmp(n, "vk" #f)) return (PFN_vkVoidFunction)f;
     I(DestroyDevice) I(CreateImage) I(DestroyImage) I(CreateSemaphore) I(DestroySemaphore)
     I(SetPrivateData) I(SetPrivateDataEXT)
+    if (auto_depth) {
+        I(CreateImageView) I(DestroyImageView)
+        I(CreateRenderPass) I(CreateRenderPass2) I(CreateRenderPass2KHR) I(DestroyRenderPass)
+        I(CreateFramebuffer) I(DestroyFramebuffer)
+        I(BeginCommandBuffer) I(ResetCommandBuffer) I(FreeCommandBuffers)
+        I(CmdBeginRenderPass) I(CmdBeginRenderPass2) I(CmdBeginRenderPass2KHR)
+        I(CmdEndRenderPass) I(CmdEndRenderPass2) I(CmdEndRenderPass2KHR)
+        I(CmdBeginRendering) I(CmdBeginRenderingKHR) I(CmdEndRendering) I(CmdEndRenderingKHR)
+        I(CmdDraw) I(CmdDrawIndexed) I(CmdDrawIndirect) I(CmdDrawIndexedIndirect)
+        I(QueueSubmit) I(QueueSubmit2) I(QueueSubmit2KHR)
+    }
 #undef I
     return NULL;
 }
@@ -481,6 +1137,8 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetInstanceProcAddr(VkInstance i
 EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface *v)
 {
     const char *test = getenv("TXR_LAYER_SELFTEST"), *quiet = getenv("TXR_LAYER_QUIET");
+    const char *ad = getenv("TXR_VK_AUTO_DEPTH");
+    auto_depth = ad && *ad == '1';
     selftest = test && *test == '1';
     const char *debug = getenv("TXR_LAYER_DEBUG");
     verbose = (quiet && *quiet == '1') ? 0 : (debug && *debug == '1') ? 2 : 1;

@@ -178,7 +178,16 @@ XrResult wine_xrCreateInstance(const XrInstanceCreateInfo *info, XrInstance *ins
     if (wrapper->display_distortion_enabled) native_names[native_count++] = display_distortion_extension;
     if (wrapper->refresh_rate_enabled) native_names[native_count++] = refresh_rate_extension;
     if (wrapper->quad_views_enabled) native_names[native_count++] = quad_views_extension;
-    if (wrapper->depth_layers_enabled) native_names[native_count++] = depth_extension;
+    if (wrapper->depth_layers_enabled) {
+        native_names[native_count++] = depth_extension;
+    } else {
+        const char *vk_ad = getenv("TXR_VK_AUTO_DEPTH");
+        if (vk_ad && !strcmp(vk_ad, "1") && native_extension_present(depth_extension)) {
+            wrapper->depth_layers_enabled = 1;
+            native_names[native_count++] = depth_extension;
+            fprintf(stderr, "wineopenxr: TXR_VK_AUTO_DEPTH enabled native %s\n", depth_extension);
+        }
+    }
     if (wrapper->visibility_mask_enabled) native_names[native_count++] = visibility_mask_extension;
     for (uint32_t j = 0; j < ARRAY_SIZE(foveation_extensions); ++j)
         if (wrapper->foveation_extensions & (1u << j)) native_names[native_count++] = foveation_extensions[j];
@@ -433,6 +442,48 @@ XrResult wine_xrConvertTimeToWin32PerformanceCounterKHR(XrInstance instance, XrT
     performanceCounter->QuadPart = (LONGLONG)ts.tv_sec * TICKS_PER_SECOND + ts.tv_nsec / NANOSECONDS_PER_TICK +
                                    qpc_to_monotonic_offset();
     return XR_SUCCESS;
+}
+
+XrResult wine_xrEndFrame(XrSession session, const XrFrameEndInfo *frameEndInfo)
+{
+    extern int txr_attach_vk_auto_depth(wine_XrSession *, XrCompositionLayerProjection *,
+                                        XrCompositionLayerProjectionView *, XrCompositionLayerDepthInfoKHR *);
+    wine_XrSession *s = wine_session_from_handle(session);
+    if (!frameEndInfo || !frameEndInfo->layerCount || !s->instance->depth_layers_enabled) {
+        return g_xr_host_instance_dispatch_table.p_xrEndFrame(s->host_session, frameEndInfo);
+    }
+    const char *vk_ad = getenv("TXR_VK_AUTO_DEPTH");
+    if (!vk_ad || strcmp(vk_ad, "1")) {
+        return g_xr_host_instance_dispatch_table.p_xrEndFrame(s->host_session, frameEndInfo);
+    }
+    const XrCompositionLayerBaseHeader *layers[16];
+    XrCompositionLayerProjection proj_copy;
+    XrCompositionLayerProjectionView views_copy[2];
+    XrCompositionLayerDepthInfoKHR depths[2];
+    int patched = 0;
+    uint32_t count = frameEndInfo->layerCount < 16 ? frameEndInfo->layerCount : 16;
+    for (uint32_t i = 0; i < count; ++i) {
+        layers[i] = frameEndInfo->layers[i];
+        if (!patched && layers[i] && layers[i]->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION) {
+            const XrCompositionLayerProjection *p = (const XrCompositionLayerProjection *)layers[i];
+            if (p->viewCount == 2 && p->views && !p->views[0].next && !p->views[1].next) {
+                proj_copy = *p;
+                views_copy[0] = p->views[0];
+                views_copy[1] = p->views[1];
+                if (txr_attach_vk_auto_depth(s, &proj_copy, views_copy, depths)) {
+                    proj_copy.views = views_copy;
+                    layers[i] = (const XrCompositionLayerBaseHeader *)&proj_copy;
+                    patched = 1;
+                }
+            }
+        }
+    }
+    if (!patched) {
+        return g_xr_host_instance_dispatch_table.p_xrEndFrame(s->host_session, frameEndInfo);
+    }
+    XrFrameEndInfo copy = *frameEndInfo;
+    copy.layers = layers;
+    return g_xr_host_instance_dispatch_table.p_xrEndFrame(s->host_session, &copy);
 }
 
 XrResult wine_xrDestroyInstance(XrInstance instance)

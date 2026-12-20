@@ -46,6 +46,7 @@ g.XrRegistry._is_extension_supported = lambda self, name: name in {
 g.MANUAL_UNIX_THUNKS = {'xrCreateInstance', 'xrEnumerateInstanceExtensionProperties', 'xrEnumerateApiLayerProperties',
                         'xrCreateSession', 'xrCreateSwapchain', 'xrDestroyInstance', 'xrDestroySession',
     'xrGetD3D11GraphicsRequirementsKHR', 'xrEnumerateSwapchainFormats', 'xrReleaseSwapchainImage',
+    'xrEndFrame',
     'xrEnumerateViewConfigurations', 'xrEnumerateViewConfigurationViews',
     'xrConvertWin32PerformanceCounterToTimeKHR', 'xrConvertTimeToWin32PerformanceCounterKHR'}
 g.FUNCTION_OVERRIDES = {name: {'dispatch': name not in

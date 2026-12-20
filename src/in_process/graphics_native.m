@@ -87,8 +87,10 @@ XrResult wine_xrCreateSession(XrInstance instance, const XrSessionCreateInfo *in
 static void gaze_forget_session(wine_XrSession *session);
 XrResult wine_xrDestroySession(XrSession session)
 {
+    extern void txr_destroy_vk_auto_depth(wine_XrSession *);
     wine_XrSession *wrapper = wine_session_from_handle(session);
     gaze_forget_session(wrapper); // its foveation profile dies with the runtime session
+    txr_destroy_vk_auto_depth(wrapper);
     XrResult result = g_xr_host_instance_dispatch_table.p_xrDestroySession(wrapper->host_session);
     if (XR_SUCCEEDED(result)) @autoreleasepool {
         [(id)wrapper->metal_queue release]; [(id)wrapper->metal_event release];
@@ -699,6 +701,7 @@ static struct {
     txr_interop_v1_register_event_fn register_event;
     txr_interop_v1_unregister_fn unregister;
     txr_interop_v1_metal_device_fn metal_device;
+    txr_interop_v1_acquire_auto_depth_fn acquire_auto_depth;
 } interop;
 static int interop_active(void)
 {
@@ -714,6 +717,7 @@ static int interop_active(void)
             interop.register_event = (txr_interop_v1_register_event_fn)dlsym(handle, "txr_interop_v1_register_event");
             interop.unregister = (txr_interop_v1_unregister_fn)dlsym(handle, "txr_interop_v1_unregister");
             interop.metal_device = (txr_interop_v1_metal_device_fn)dlsym(handle, "txr_interop_v1_metal_device");
+            interop.acquire_auto_depth = (txr_interop_v1_acquire_auto_depth_fn)dlsym(handle, "txr_interop_v1_acquire_auto_depth");
             if (interop.register_texture && interop.register_event && interop.unregister && interop.metal_device)
                 interop.active = (txr_interop_v1_active_fn)dlsym(handle, "txr_interop_v1_active");
             if (interop.active) fprintf(stderr, "wineopenxr: Vulkan Metal interop layer found (protocol 1)\n");
@@ -756,4 +760,242 @@ int32_t mw_vulkan_native_call(void *args)
         }
     }
     return 0;
+}
+
+// --- Opt-in Vulkan auto-depth (1x + MSAA) host Metal resolve & Monado depth swapchain ---
+typedef struct {
+    XrSwapchain swapchain;
+    uint32_t width;
+    uint32_t height;
+    uint32_t image_count;
+    id<MTLTexture> images[8];
+    id<MTLRenderPipelineState> pso_1x;
+    id<MTLRenderPipelineState> pso_msaa;
+    id<MTLDepthStencilState> dss;
+    id<MTLCommandQueue> queue;
+    int logged;
+} TxrVkAutoDepthState;
+
+void txr_destroy_vk_auto_depth(wine_XrSession *wrapper)
+{
+    if (!wrapper || !wrapper->vk_auto_depth) return;
+    TxrVkAutoDepthState *st = (TxrVkAutoDepthState *)wrapper->vk_auto_depth;
+    @autoreleasepool {
+        if (st->swapchain) {
+            g_xr_host_instance_dispatch_table.p_xrDestroySwapchain(st->swapchain);
+            st->swapchain = XR_NULL_HANDLE;
+        }
+        [st->pso_1x release];
+        [st->pso_msaa release];
+        [st->dss release];
+        [st->queue release];
+    }
+    free(st);
+    wrapper->vk_auto_depth = NULL;
+}
+
+static int vk_auto_depth_init_pipelines(TxrVkAutoDepthState *st, id<MTLDevice> device)
+{
+    if (st->pso_1x && st->pso_msaa && st->dss && st->queue) return 1;
+    NSString *msl =
+        @"#include <metal_stdlib>\n"
+         "using namespace metal;\n"
+         "struct VOut { float4 pos [[position]]; float2 uv; };\n"
+         "struct Params { float2 uv_offset; float2 uv_scale; };\n"
+         "vertex VOut v_fs(uint id [[vertex_id]]) {\n"
+         "  VOut o; float2 p = float2((id==1)?3.0:-1.0, (id==2)?3.0:-1.0);\n"
+         "  o.pos = float4(p, 0.0, 1.0); o.uv = p * 0.5 + 0.5; o.uv.y = 1.0 - o.uv.y; return o;\n"
+         "}\n"
+         "struct DOut { float d [[depth(any)]]; };\n"
+         "fragment DOut f_1x(VOut in [[stage_in]], texture2d<float> t [[texture(0)]], constant Params &p [[buffer(0)]]) {\n"
+         "  float2 uv = p.uv_offset + in.uv * p.uv_scale;\n"
+         "  uint2 c = uint2(clamp(uv * float2(t.get_width(), t.get_height()), float2(0.0), float2(t.get_width()-1, t.get_height()-1)));\n"
+         "  DOut o; o.d = t.read(c).x; return o;\n"
+         "}\n"
+         "fragment DOut f_ms(VOut in [[stage_in]], texture2d_ms<float> t [[texture(0)]], constant Params &p [[buffer(0)]]) {\n"
+         "  float2 uv = p.uv_offset + in.uv * p.uv_scale;\n"
+         "  uint2 c = uint2(clamp(uv * float2(t.get_width(), t.get_height()), float2(0.0), float2(t.get_width()-1, t.get_height()-1)));\n"
+         "  DOut o; o.d = t.read(c, 0).x; return o;\n"
+         "}\n";
+    NSError *err = nil;
+    id<MTLLibrary> lib = [device newLibraryWithSource:msl options:nil error:&err];
+    if (!lib) return 0;
+    MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
+    id<MTLFunction> vf = [lib newFunctionWithName:@"v_fs"];
+    id<MTLFunction> f1 = [lib newFunctionWithName:@"f_1x"];
+    id<MTLFunction> fm = [lib newFunctionWithName:@"f_ms"];
+    pd.vertexFunction = vf;
+    pd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    pd.fragmentFunction = f1;
+    st->pso_1x = [device newRenderPipelineStateWithDescriptor:pd error:&err];
+    pd.fragmentFunction = fm;
+    st->pso_msaa = [device newRenderPipelineStateWithDescriptor:pd error:&err];
+    [vf release]; [f1 release]; [fm release]; [pd release]; [lib release];
+    MTLDepthStencilDescriptor *dd = [[MTLDepthStencilDescriptor alloc] init];
+    dd.depthCompareFunction = MTLCompareFunctionAlways;
+    dd.depthWriteEnabled = YES;
+    st->dss = [device newDepthStencilStateWithDescriptor:dd];
+    [dd release];
+    st->queue = [device newCommandQueue];
+    return st->pso_1x && st->pso_msaa && st->dss && st->queue;
+}
+
+int txr_attach_vk_auto_depth(
+    wine_XrSession *session,
+    XrCompositionLayerProjection *proj,
+    XrCompositionLayerProjectionView *views,
+    XrCompositionLayerDepthInfoKHR *depths)
+{
+    if (!session || !proj || !views || !depths || proj->viewCount != 2) return 0;
+    if (!session->instance->depth_layers_enabled) return 0;
+    const char *env = getenv("TXR_VK_AUTO_DEPTH");
+    if (!env || strcmp(env, "1")) return 0;
+    if (!interop_active() || !interop.acquire_auto_depth) return 0;
+
+    uint32_t w = (uint32_t)views[0].subImage.imageRect.extent.width;
+    uint32_t h = (uint32_t)views[0].subImage.imageRect.extent.height;
+    if (w < 64 || h < 64) return 0;
+
+    TxrAutoDepthEye eyes[2];
+    int got0 = (int)interop.acquire_auto_depth(0, w, h, &eyes[0]);
+    int got1 = (int)interop.acquire_auto_depth(1, w, h, &eyes[1]);
+    if (!got0 && !got1) return 0;
+    // Side-by-side stereo depth buffer: if only one eye texture was captured at 2x width,
+    // use left half for eye 0 and right half for eye 1.
+    int sbs = 0;
+    if (got0 && !got1 && eyes[0].width >= w * 2 - 4) {
+        eyes[1] = eyes[0];
+        if (eyes[1].mtl_texture) CFRetain(eyes[1].mtl_texture);
+        got1 = 1;
+        sbs = 1;
+    } else if (!got0 || !got1) {
+        if (got0 && eyes[0].mtl_texture) CFRelease(eyes[0].mtl_texture);
+        if (got1 && eyes[1].mtl_texture) CFRelease(eyes[1].mtl_texture);
+        return 0;
+    }
+
+    int ok = 0;
+    @autoreleasepool {
+        id<MTLTexture> t0 = (id<MTLTexture>)eyes[0].mtl_texture;
+        id<MTLDevice> device = t0 ? t0.device : (id<MTLDevice>)session->metal_device;
+        if (!device) goto done;
+
+        TxrVkAutoDepthState *st = (TxrVkAutoDepthState *)session->vk_auto_depth;
+        if (!st) {
+            st = calloc(1, sizeof(*st));
+            if (!st) goto done;
+            session->vk_auto_depth = st;
+        }
+        if (!vk_auto_depth_init_pipelines(st, device)) goto done;
+
+        if (!st->swapchain || st->width != w || st->height != h) {
+            if (st->swapchain) {
+                g_xr_host_instance_dispatch_table.p_xrDestroySwapchain(st->swapchain);
+                st->swapchain = XR_NULL_HANDLE;
+            }
+            XrSwapchainCreateInfo sci = {
+                .type = XR_TYPE_SWAPCHAIN_CREATE_INFO,
+                .usageFlags = XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT,
+                .format = (int64_t)MTLPixelFormatDepth32Float,
+                .sampleCount = 1,
+                .width = w,
+                .height = h,
+                .faceCount = 1,
+                .arraySize = 2,
+                .mipCount = 1,
+            };
+            if (XR_FAILED(g_xr_host_instance_dispatch_table.p_xrCreateSwapchain(session->host_session, &sci, &st->swapchain))) {
+                st->swapchain = XR_NULL_HANDLE;
+                goto done;
+            }
+            uint32_t cnt = 0;
+            g_xr_host_instance_dispatch_table.p_xrEnumerateSwapchainImages(st->swapchain, 0, &cnt, NULL);
+            if (cnt == 0 || cnt > 8) goto done;
+            XrSwapchainImageMetalKHR imgs[8];
+            memset(imgs, 0, sizeof(imgs));
+            for (uint32_t i = 0; i < cnt; ++i) imgs[i].type = XR_TYPE_SWAPCHAIN_IMAGE_METAL_KHR;
+            if (XR_FAILED(g_xr_host_instance_dispatch_table.p_xrEnumerateSwapchainImages(
+                    st->swapchain, cnt, &cnt, (XrSwapchainImageBaseHeader *)imgs))) goto done;
+            st->image_count = cnt;
+            for (uint32_t i = 0; i < cnt; ++i) st->images[i] = (id<MTLTexture>)imgs[i].texture;
+            st->width = w;
+            st->height = h;
+        }
+
+        uint32_t idx = 0;
+        if (XR_FAILED(g_xr_host_instance_dispatch_table.p_xrAcquireSwapchainImage(st->swapchain, NULL, &idx)) || idx >= st->image_count)
+            goto done;
+        XrSwapchainImageWaitInfo wi = {.type = XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, .timeout = XR_INFINITE_DURATION};
+        if (XR_FAILED(g_xr_host_instance_dispatch_table.p_xrWaitSwapchainImage(st->swapchain, &wi))) {
+            g_xr_host_instance_dispatch_table.p_xrReleaseSwapchainImage(st->swapchain, NULL);
+            goto done;
+        }
+
+        id<MTLTexture> dst = st->images[idx];
+        id<MTLCommandBuffer> cb = [st->queue commandBuffer];
+        for (int e = 0; e < 2; ++e) {
+            id<MTLTexture> src = (id<MTLTexture>)eyes[e].mtl_texture;
+            id<MTLTexture> view = src;
+            int owned_view = 0;
+            if (src.textureType == MTLTextureType2DArray && eyes[e].array_slice < src.arrayLength) {
+                view = [src newTextureViewWithPixelFormat:src.pixelFormat
+                                              textureType:MTLTextureType2D
+                                                   levels:NSMakeRange(0, 1)
+                                                   slices:NSMakeRange(eyes[e].array_slice, 1)];
+                owned_view = 1;
+            }
+            struct { float uv_off[2]; float uv_scale[2]; } params;
+            if (sbs || eyes[e].width >= w * 2 - 4) {
+                params.uv_off[0] = e ? 0.5f : 0.0f; params.uv_off[1] = 0.0f;
+                params.uv_scale[0] = 0.5f; params.uv_scale[1] = 1.0f;
+            } else {
+                params.uv_off[0] = 0.0f; params.uv_off[1] = 0.0f;
+                params.uv_scale[0] = 1.0f; params.uv_scale[1] = 1.0f;
+            }
+            MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+            rp.depthAttachment.texture = dst;
+            rp.depthAttachment.slice = (NSUInteger)e;
+            rp.depthAttachment.loadAction = MTLLoadActionDontCare;
+            rp.depthAttachment.storeAction = MTLStoreActionStore;
+            id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+            [enc setRenderPipelineState:(src.sampleCount > 1 ? st->pso_msaa : st->pso_1x)];
+            [enc setDepthStencilState:st->dss];
+            [enc setFragmentTexture:view atIndex:0];
+            [enc setFragmentBytes:&params length:sizeof(params) atIndex:0];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            [enc endEncoding];
+            if (owned_view) [view release];
+        }
+        [cb commit];
+        [cb waitUntilCompleted];
+        g_xr_host_instance_dispatch_table.p_xrReleaseSwapchainImage(st->swapchain, NULL);
+
+        const char *en = getenv("TXR_AUTO_DEPTH_NEAR_Z"), *ef = getenv("TXR_AUTO_DEPTH_FAR_Z");
+        float near_z = (en && atof(en) > 0.0) ? (float)atof(en) : 0.1f;
+        float far_z = (ef && atof(ef) > 0.0) ? (float)atof(ef) : 1000.0f;
+        if (eyes[0].clear_depth < 0.5f && near_z < far_z) { float t = near_z; near_z = far_z; far_z = t; }
+        for (int e = 0; e < 2; ++e) {
+            memset(&depths[e], 0, sizeof(depths[e]));
+            depths[e].type = XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR;
+            depths[e].subImage.swapchain = st->swapchain;
+            depths[e].subImage.imageRect.extent.width = (int32_t)w;
+            depths[e].subImage.imageRect.extent.height = (int32_t)h;
+            depths[e].subImage.imageArrayIndex = (uint32_t)e;
+            depths[e].minDepth = 0.0f;
+            depths[e].maxDepth = 1.0f;
+            depths[e].nearZ = near_z;
+            depths[e].farZ = far_z;
+            views[e].next = &depths[e];
+        }
+        if (!st->logged) {
+            fprintf(stderr, "wineopenxr: TXR_VK_AUTO_DEPTH active %ux%u samples=%u clear=%.2f near=%.3f far=%.1f sbs=%d\n",
+                    w, h, eyes[0].sample_count, eyes[0].clear_depth, near_z, far_z, sbs);
+            st->logged = 1;
+        }
+        ok = 1;
+    done:
+        if (eyes[0].mtl_texture) CFRelease(eyes[0].mtl_texture);
+        if (eyes[1].mtl_texture) CFRelease(eyes[1].mtl_texture);
+    }
+    return ok;
 }
