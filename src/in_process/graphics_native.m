@@ -772,6 +772,7 @@ typedef struct {
     id<MTLRenderPipelineState> pso_1x;
     id<MTLRenderPipelineState> pso_msaa;
     id<MTLDepthStencilState> dss;
+    int transfer_dst;
     int logged;
 } TxrVkAutoDepthState;
 
@@ -790,6 +791,40 @@ void txr_destroy_vk_auto_depth(wine_XrSession *wrapper)
     }
     free(st);
     wrapper->vk_auto_depth = NULL;
+}
+
+// Copy both eyes in a single encoder only when no resampling or format
+// conversion is necessary. Array views and side-by-side crops use texel offsets.
+static int vk_auto_depth_can_copy(const TxrAutoDepthEye *eyes, uint32_t w, uint32_t h, int sbs)
+{
+    for (int e = 0; e < 2; ++e) {
+        id<MTLTexture> src = (id<MTLTexture>)eyes[e].mtl_texture;
+        if (src.sampleCount != 1 || src.pixelFormat != MTLPixelFormatDepth32Float ||
+            (src.textureType != MTLTextureType2D && src.textureType != MTLTextureType2DArray) ||
+            src.width != (sbs ? 2ull * w : w) || src.height != h ||
+            eyes[e].array_slice >= src.arrayLength || src.framebufferOnly) return 0;
+    }
+    return 1;
+}
+
+static int vk_auto_depth_copy(id<MTLCommandBuffer> cb, id<MTLTexture> dst, const TxrAutoDepthEye *eyes,
+                              uint32_t w, uint32_t h, int sbs)
+{
+    if (dst.textureType != MTLTextureType2DArray || dst.arrayLength < 2 || dst.sampleCount != 1 ||
+        dst.width != w || dst.height != h || dst.pixelFormat != MTLPixelFormatDepth32Float ||
+        dst.framebufferOnly) return 0;
+    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+    if (!blit) return 0;
+    for (unsigned e = 0; e < 2; ++e) {
+        [blit copyFromTexture:(id<MTLTexture>)eyes[e].mtl_texture
+                  sourceSlice:eyes[e].array_slice sourceLevel:0
+                 sourceOrigin:MTLOriginMake(sbs ? e * w : 0, 0, 0)
+                   sourceSize:MTLSizeMake(w, h, 1)
+                    toTexture:dst destinationSlice:e destinationLevel:0
+            destinationOrigin:MTLOriginMake(0, 0, 0)];
+    }
+    [blit endEncoding];
+    return 1;
 }
 
 static int vk_auto_depth_init_pipelines(TxrVkAutoDepthState *st, id<MTLDevice> device)
@@ -883,11 +918,7 @@ int txr_attach_vk_auto_depth(
             if (!st) goto done;
             session->vk_auto_depth = st;
         }
-        if (!vk_auto_depth_init_pipelines(st, device)) {
-            txr_destroy_vk_auto_depth(session);
-            goto done;
-        }
-
+        int copy = vk_auto_depth_can_copy(eyes, w, h, sbs);
         if (!st->swapchain || st->width != w || st->height != h) {
             if (st->swapchain) {
                 g_xr_host_instance_dispatch_table.p_xrDestroySwapchain(st->swapchain);
@@ -904,7 +935,17 @@ int txr_attach_vk_auto_depth(
                 .arraySize = 2,
                 .mipCount = 1,
             };
-            if (XR_FAILED(g_xr_host_instance_dispatch_table.p_xrCreateSwapchain(session->host_session, &sci, &st->swapchain))) {
+            // A runtime without transfer destinations can still use the render path.
+            st->transfer_dst = copy;
+            if (copy) sci.usageFlags |= XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
+            XrResult created = g_xr_host_instance_dispatch_table.p_xrCreateSwapchain(session->host_session, &sci, &st->swapchain);
+            if (copy && (created == XR_ERROR_FEATURE_UNSUPPORTED || created == XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED ||
+                         created == XR_ERROR_VALIDATION_FAILURE)) {
+                st->transfer_dst = 0;
+                sci.usageFlags &= ~XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
+                created = g_xr_host_instance_dispatch_table.p_xrCreateSwapchain(session->host_session, &sci, &st->swapchain);
+            }
+            if (XR_FAILED(created)) {
                 st->swapchain = XR_NULL_HANDLE;
                 goto done;
             }
@@ -936,46 +977,52 @@ int txr_attach_vk_auto_depth(
         id<MTLTexture> dst = st->images[idx];
         id<MTLCommandBuffer> cb = [(id<MTLCommandQueue>)session->metal_queue commandBuffer];
         if (!cb || !dst) goto abandon;
-        for (int e = 0; e < 2; ++e) {
-            id<MTLTexture> src = (id<MTLTexture>)eyes[e].mtl_texture;
-            id<MTLTexture> view = src;
-            int owned_view = 0;
-            MTLTextureType type = src.sampleCount > 1 ? MTLTextureType2DMultisample : MTLTextureType2D;
-            if (src.textureType == MTLTextureType2DArray || src.textureType == MTLTextureType2DMultisampleArray) {
-                if (eyes[e].array_slice >= src.arrayLength) goto abandon;
-                view = [src newTextureViewWithPixelFormat:src.pixelFormat textureType:type
-                                                   levels:NSMakeRange(0, 1)
-                                                   slices:NSMakeRange(eyes[e].array_slice, 1)];
-                if (!view) goto abandon;
-                owned_view = 1;
-            } else if (src.textureType != type || eyes[e].array_slice) {
-                goto abandon;
+        if (!copy || !st->transfer_dst || !vk_auto_depth_copy(cb, dst, eyes, w, h, sbs)) {
+            if (!vk_auto_depth_init_pipelines(st, device)) {
+                g_xr_host_instance_dispatch_table.p_xrReleaseSwapchainImage(st->swapchain, NULL);
+                goto reset;
             }
-            struct { float uv_off[2]; float uv_scale[2]; } params;
-            if (sbs) {
-                params.uv_off[0] = e ? 0.5f : 0.0f; params.uv_off[1] = 0.0f;
-                params.uv_scale[0] = 0.5f; params.uv_scale[1] = 1.0f;
-            } else {
-                params.uv_off[0] = 0.0f; params.uv_off[1] = 0.0f;
-                params.uv_scale[0] = 1.0f; params.uv_scale[1] = 1.0f;
-            }
-            MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-            rp.depthAttachment.texture = dst;
-            rp.depthAttachment.slice = (NSUInteger)e;
-            rp.depthAttachment.loadAction = MTLLoadActionDontCare;
-            rp.depthAttachment.storeAction = MTLStoreActionStore;
-            id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-            if (!enc) {
+            for (int e = 0; e < 2; ++e) {
+                id<MTLTexture> src = (id<MTLTexture>)eyes[e].mtl_texture;
+                id<MTLTexture> view = src;
+                int owned_view = 0;
+                MTLTextureType type = src.sampleCount > 1 ? MTLTextureType2DMultisample : MTLTextureType2D;
+                if (src.textureType == MTLTextureType2DArray || src.textureType == MTLTextureType2DMultisampleArray) {
+                    if (eyes[e].array_slice >= src.arrayLength) goto abandon;
+                    view = [src newTextureViewWithPixelFormat:src.pixelFormat textureType:type
+                                                       levels:NSMakeRange(0, 1)
+                                                       slices:NSMakeRange(eyes[e].array_slice, 1)];
+                    if (!view) goto abandon;
+                    owned_view = 1;
+                } else if (src.textureType != type || eyes[e].array_slice) {
+                    goto abandon;
+                }
+                struct { float uv_off[2]; float uv_scale[2]; } params;
+                if (sbs) {
+                    params.uv_off[0] = e ? 0.5f : 0.0f; params.uv_off[1] = 0.0f;
+                    params.uv_scale[0] = 0.5f; params.uv_scale[1] = 1.0f;
+                } else {
+                    params.uv_off[0] = 0.0f; params.uv_off[1] = 0.0f;
+                    params.uv_scale[0] = 1.0f; params.uv_scale[1] = 1.0f;
+                }
+                MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+                rp.depthAttachment.texture = dst;
+                rp.depthAttachment.slice = (NSUInteger)e;
+                rp.depthAttachment.loadAction = MTLLoadActionDontCare;
+                rp.depthAttachment.storeAction = MTLStoreActionStore;
+                id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+                if (!enc) {
+                    if (owned_view) [view release];
+                    goto abandon;
+                }
+                [enc setRenderPipelineState:(src.sampleCount > 1 ? st->pso_msaa : st->pso_1x)];
+                [enc setDepthStencilState:st->dss];
+                [enc setFragmentTexture:view atIndex:0];
+                [enc setFragmentBytes:&params length:sizeof(params) atIndex:0];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                [enc endEncoding];
                 if (owned_view) [view release];
-                goto abandon;
             }
-            [enc setRenderPipelineState:(src.sampleCount > 1 ? st->pso_msaa : st->pso_1x)];
-            [enc setDepthStencilState:st->dss];
-            [enc setFragmentTexture:view atIndex:0];
-            [enc setFragmentBytes:&params length:sizeof(params) atIndex:0];
-            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-            [enc endEncoding];
-            if (owned_view) [view release];
         }
         [cb commit];
         // Let Monado enqueue its release barrier behind the conversion on the

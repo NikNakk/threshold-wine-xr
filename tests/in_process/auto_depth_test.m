@@ -11,9 +11,14 @@ static id<MTLTexture> target;
 static id<MTLCommandQueue> queue;
 static XrResult release_result;
 static int blocking_release;
-static unsigned releases;
+static unsigned releases, transfer_requests;
+static int reject_transfer;
 static XrResult create(XrSession s, const XrSwapchainCreateInfo *info, XrSwapchain *out)
 {
+    if (info->usageFlags & XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT) {
+        transfer_requests++;
+        if (reject_transfer) return XR_ERROR_FEATURE_UNSUPPORTED;
+    }
     *out = (XrSwapchain)(uintptr_t)1;
     return XR_SUCCESS;
 }
@@ -120,6 +125,26 @@ int main(void)
             record_depth(l, r, 2, 0, 0, 0);
             assert(attach(&session));
             assert(readback(0) == .25f && readback(1) == .75f);
+            if (n == 1) {
+                TxrVkAutoDepthState *st = session.vk_auto_depth;
+                assert(st->transfer_dst && !st->pso_1x && transfer_requests == 1);
+                id<MTLTexture> packed = texture(1, 1, 1024);
+                id<MTLCommandBuffer> cb = [queue commandBuffer];
+                id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+                for (int e = 0; e < 2; ++e) {
+                    [blit copyFromTexture:(e ? r : l) sourceSlice:0 sourceLevel:0
+                             sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(512, 512, 1)
+                                toTexture:packed destinationSlice:0 destinationLevel:0
+                        destinationOrigin:MTLOriginMake(512 * e, 0, 0)];
+                }
+                [blit endEncoding];
+                [cb commit];
+                record_depth(packed, NULL, 1, 0, 0, 0);
+                assert(attach(&session));
+                assert(readback(0) == .25f && readback(1) == .75f);
+                assert(!st->pso_1x);
+                puts("PASS single-encoder stereo and side-by-side depth copy");
+            }
             assert(!attach(&session));
             record_depth(l, l, 2, 0, 0, 0);
             assert(!attach(&session));
@@ -157,6 +182,15 @@ int main(void)
         assert(!attach(&session));
         assert(releases == before + 2);
         txr_destroy_vk_auto_depth(&session);
+        reject_transfer = 1;
+        release_result = XR_SUCCESS;
+        record_depth(array, NULL, 1, 3, 0, 0);
+        assert(attach(&session));
+        TxrVkAutoDepthState *fallback = session.vk_auto_depth;
+        assert(!fallback->transfer_dst && fallback->pso_1x && transfer_requests == 2);
+        assert(readback(0) == .25f && readback(1) == .75f);
+        txr_destroy_vk_auto_depth(&session);
+        puts("PASS transfer usage rejected, shader fallback");
         [queue release];
         [gpu release];
         puts("PASS multiview resolve, blocking release and single release on failure");

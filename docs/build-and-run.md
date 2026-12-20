@@ -142,7 +142,13 @@ as the conversion is committed so Monado can queue its barrier immediately.
 Before attaching depth or returning control to the producer, the bridge still
 checks conversion completion and waits if necessary. This protects source
 texture reuse even when release hands off a shared event asynchronously.
-For multisampling without a supplied resolve the shader uses sample zero.
+
+For matching single-sample Depth32Float inputs, the bridge requests transfer
+destination usage when it creates the depth swapchain and copies both eyes
+with one Metal blit encoder. If the runtime rejects that usage, the bridge
+retries with the original attachment and sampled usage. The shader handles
+other formats, swapchains created without transfer usage, and multisampling
+without a supplied resolve (sample zero).
 
 After building the in-process gate, run on a Metal GPU with
 
