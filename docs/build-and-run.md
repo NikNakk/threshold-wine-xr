@@ -137,8 +137,11 @@ views require explicit depth. Reusing a single image slice, missing one eye,
 or finding extra matching candidates causes colour-only fallback.
 
 The layer never waits for the Vulkan queue to idle. The bridge converts depth
-on the session queue after the colour producer wait, and checks completion
-before release. This final synchronous wait is still a potential latency cost.
+on the session queue after the colour producer wait. It calls release as soon
+as the conversion is committed so Monado can queue its barrier immediately.
+Before attaching depth or returning control to the producer, the bridge still
+checks conversion completion and waits if necessary. This protects source
+texture reuse even when release hands off a shared event asynchronously.
 For multisampling without a supplied resolve the shader uses sample zero.
 
 After building the in-process gate, run on a Metal GPU with

@@ -978,10 +978,14 @@ int txr_attach_vk_auto_depth(
             if (owned_view) [view release];
         }
         [cb commit];
-        [cb waitUntilCompleted];
-        if (cb.status != MTLCommandBufferStatusCompleted || cb.error) goto abandon;
-        if (XR_FAILED(g_xr_host_instance_dispatch_table.p_xrReleaseSwapchainImage(st->swapchain, NULL)))
-            goto reset;
+        // Let Monado enqueue its release barrier behind the conversion on the
+        // session queue immediately. A blocking release may already have drained
+        // it. A shared-event release need not have done so. In both cases finish
+        // reading the application's textures before returning, even on failure.
+        XrResult released = g_xr_host_instance_dispatch_table.p_xrReleaseSwapchainImage(st->swapchain, NULL);
+        if (cb.status != MTLCommandBufferStatusCompleted) [cb waitUntilCompleted];
+        if (XR_FAILED(released)) goto reset;
+        if (cb.status != MTLCommandBufferStatusCompleted || cb.error) goto done;
 
         const char *en = getenv("TXR_AUTO_DEPTH_NEAR_Z"), *ef = getenv("TXR_AUTO_DEPTH_FAR_Z");
         float near_z = (en && atof(en) > 0.0) ? (float)atof(en) : 0.1f;

@@ -10,6 +10,8 @@ static uint32_t active(void) { return 1; }
 static id<MTLTexture> target;
 static id<MTLCommandQueue> queue;
 static XrResult release_result;
+static int blocking_release;
+static unsigned releases;
 static XrResult create(XrSession s, const XrSwapchainCreateInfo *info, XrSwapchain *out)
 {
     *out = (XrSwapchain)(uintptr_t)1;
@@ -30,6 +32,13 @@ static XrResult acquire(XrSwapchain s, const XrSwapchainImageAcquireInfo *info, 
 static XrResult wait_image(XrSwapchain s, const XrSwapchainImageWaitInfo *info) { return XR_SUCCESS; }
 static XrResult release_image(XrSwapchain s, const XrSwapchainImageReleaseInfo *info)
 {
+    releases++;
+    if (blocking_release) {
+        id<MTLCommandBuffer> barrier = [queue commandBuffer];
+        [barrier commit];
+        [barrier waitUntilCompleted];
+        assert(barrier.status == MTLCommandBufferStatusCompleted);
+    }
     return release_result;
 }
 
@@ -136,12 +145,20 @@ int main(void)
         assert(attach(&session));
         assert(readback(0) == .25f && readback(1) == .75f);
         puts("PASS 4x multisample array");
+        blocking_release = 1;
+        unsigned before = releases;
+        record_depth(array, NULL, 1, 3, 1, 1);
+        assert(attach(&session));
+        assert(releases == before + 1);
+        assert(readback(0) == .25f && readback(1) == .75f);
+        blocking_release = 0;
         release_result = XR_ERROR_RUNTIME_FAILURE;
         record_depth(array, NULL, 1, 3, 1, 1);
         assert(!attach(&session));
+        assert(releases == before + 2);
         txr_destroy_vk_auto_depth(&session);
         [queue release];
         [gpu release];
-        puts("PASS multiview resolve selection and failed release");
+        puts("PASS multiview resolve, blocking release and single release on failure");
     }
 }
