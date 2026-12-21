@@ -36,7 +36,7 @@ void record_depth(void *left, void *right, unsigned count, unsigned mask, int re
         };
         VkRenderingInfo info = {.layerCount = 1, .viewMask = mask, .pDepthAttachment = &depth};
         ad_begin_rendering_common(cmd, &info);
-        for (unsigned j = 0; j < AD_MIN_DRAWS; ++j) ad_note_draw(cmd);
+        for (unsigned j = 0; j < AD_MIN_DRAWS; ++j) ad_note_draw(cmd, 1);
         ad_end_rp_common(cmd);
     }
     VkSubmitInfo submit = {.commandBufferCount = 1, .pCommandBuffers = &cmd};
